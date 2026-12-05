@@ -5,7 +5,12 @@ import { runInNewContext } from "node:vm";
 
 const { JSDOM } = require("jsdom");
 const videoUrl = "https://www.bilibili.com/video/BV1xx411c7mD/";
-const fixture = '<h1>测试视频</h1><div id="bilibili-player"><div class="bpx-player-video-area"><video></video></div></div>';
+const fixture = `<h1>测试视频</h1><div id="bilibili-player"><div class="bpx-player-container">
+    <div class="bpx-player-video-area"><video></video><div class="bili-danmaku-x-dm bili-danmaku-x-show">612号电梯直达</div></div>
+    <div class="bpx-player-control-wrap"><div class="bpx-player-progress"></div>
+    <div class="bpx-player-control-bottom-right"></div></div></div></div>
+    <div class="danmaku-info-row"><time class="danmaku-info-time">9:10</time>
+    <span class="danmaku-info-danmaku" title="片场见">片场…</span></div>`;
 
 function varint(value: number): number[] {
     return value < 128 ? [value] : [(value & 127) | 128, ...varint(Math.floor(value / 128))];
@@ -31,10 +36,11 @@ function waitFor(predicate: () => boolean, label = "condition"): Promise<void> {
     });
 }
 
-function startFixture(useXml = false) {
+function startFixture(useXml = false, initialStorage: Record<string, unknown> = {}) {
     const dom = new JSDOM(fixture, { url: videoUrl, runScripts: "outside-only" });
     const win = dom.window;
-    const saved: Record<string, unknown> = {};
+    const saved: Record<string, unknown> = { ...initialStorage };
+    let openedSettings = 0;
     const requested: string[] = [];
     const storageChanges = new Set<(changes: Record<string, { newValue: unknown }>, area: string) => void>();
     const messageListeners = new Set<(request, sender, reply) => boolean>();
@@ -42,6 +48,7 @@ function startFixture(useXml = false) {
         runtime: {
             id: "extension-fixture",
             getManifest: () => ({ manifest_version: 3 }),
+            openOptionsPage: async () => { openedSettings++; },
             onMessage: { addListener: listener => messageListeners.add(listener) },
             sendMessage: (message, callback) => {
                 const sender = { id: "extension-fixture", url: win.location.href };
@@ -133,7 +140,8 @@ function startFixture(useXml = false) {
         if (!target) throw new Error("Missing button: " + label);
         target.click();
     };
-    return { win, video, requested, saved, shadow, choose, chrome };
+    const marks = (state: string) => win.document.querySelectorAll(`.danmaku-air-track [data-state="${state}"]`);
+    return { win, video, requested, saved, shadow, choose, chrome, marks, settingsOpened: () => openedSettings };
 }
 
 describe("Packaged extension and playback flow", () => {
@@ -146,14 +154,20 @@ describe("Packaged extension and playback flow", () => {
             expect(env.requested.slice().sort()).toEqual(["111:1", "111:2", "111:3"]);
             expect(env.shadow()?.querySelector("style")?.textContent).toContain("--dan-accent");
             expect(env.shadow()?.textContent).toContain("2:34 → 4:48");
+            expect(env.marks("candidate")).toHaveLength(2);
+            expect(parseFloat(env.marks("candidate")[0].style.left)).toBeCloseTo(100 * 154 / 780);
             const checkboxes = env.shadow()?.querySelectorAll<HTMLInputElement>(".card input[type=checkbox]");
             checkboxes[1].click();
+            expect(env.marks("candidate")).toHaveLength(1);
             env.choose(/^按所选跳过/);
+            expect(env.marks("approved")).toHaveLength(1);
             expect(env.video.paused).toBe(false);
             env.video.currentTime = 155;
             expect(env.video.currentTime).toBe(288);
+            expect(env.marks("skipped")).toHaveLength(1);
             env.choose("撤销");
             expect(env.video.currentTime).toBe(155);
+            expect(env.marks("skipped")).toHaveLength(0);
             env.video.currentTime = 738;
             expect(env.video.currentTime).toBe(738);
         } finally {
@@ -173,6 +187,7 @@ describe("Packaged extension and playback flow", () => {
             await env.video.play();
             await waitFor(() => env.requested.includes("222:3") && !env.video.paused, "second part scan and playback");
             expect(env.shadow()?.textContent).not.toContain("2:34 → 4:48");
+            expect(env.marks("candidate")).toHaveLength(0);
             env.chrome.storage.local.set({ danmakuEnabled: false });
             await waitFor(() => !env.shadow(), "disabled player");
             env.chrome.storage.local.set({ danmakuEnabled: true });
@@ -201,8 +216,112 @@ describe("Packaged extension and playback flow", () => {
             await waitFor(() => Boolean(env.shadow()?.textContent.includes("3:15 → 6:12")), "custom rule suggestion");
             options.document.querySelector("#rules button.button.danger").click();
             await waitFor(() => !options.document.querySelector("#rules").textContent.includes("地铁"), "removed keyword");
+            const automatic = options.document.querySelector("#auto-approve");
+            expect(automatic.checked).toBe(false);
+            automatic.click();
+            await waitFor(() => env.saved.danmakuAutoApprove === true, "saved auto-approval setting");
         } finally {
             options.close();
+            env.win.close();
+        }
+    });
+
+    test("uses the player control bar to open settings even while skipping is disabled", async () => {
+        const env = startFixture(false, { danmakuEnabled: false });
+        try {
+            await waitFor(() => !env.shadow());
+            const settings = env.win.document.querySelector(".bpx-player-control-bottom-right button.danmaku-air-settings");
+            expect(settings?.getAttribute("aria-label")).toBe("弹幕空降设置");
+            settings.click();
+            await waitFor(() => env.settingsOpened() === 1, "options opened by the background");
+        } finally {
+            env.win.close();
+        }
+    });
+
+    test("learns a new hint from right clicking a floating comment that cannot receive pointer events", async () => {
+        const env = startFixture();
+        try {
+            await waitFor(() => env.marks("candidate").length === 2);
+            env.choose("完整播放");
+            env.video.currentTime = 194;
+            const area = env.win.document.querySelector(".bili-danmaku-x-dm");
+            area.style.pointerEvents = "none";
+            area.getBoundingClientRect = () => ({ x: 12, y: 22, width: 178, height: 30 });
+            const click = new env.win.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 30, clientY: 30 });
+            env.video.dispatchEvent(click);
+            expect(click.defaultPrevented).toBe(true);
+            const editor = env.shadow().querySelector('section[aria-label="创建弹幕规则"]') as HTMLElement;
+            expect(editor.hidden).toBe(false);
+            expect(editor.textContent).toContain("612号电梯直达");
+            expect(editor.querySelector<HTMLInputElement>(".time-fields input")?.value).toBe("3:14");
+            const textBoxes = editor.querySelectorAll<HTMLInputElement>('input[type="text"]');
+            expect(textBoxes[1].value).toBe("6:12");
+            expect(textBoxes[2].value).toBe("号电梯");
+            editor.querySelector("form").dispatchEvent(new env.win.Event("submit", { cancelable: true }));
+            await waitFor(() => Object.values(env.saved).some((item: { keyword?: string }) => item.keyword === "号电梯"));
+            await waitFor(() => editor.hidden);
+            expect(env.shadow().textContent).toContain("3:14 → 6:12");
+            env.video.currentTime = 195;
+            expect(env.video.currentTime).toBe(195);
+            const outside = new env.win.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 250, clientY: 90 });
+            env.video.dispatchEvent(outside);
+            expect(outside.defaultPrevented).toBe(false);
+        } finally {
+            env.win.close();
+        }
+    });
+
+    test("uses the native list posting time for a phrase without digits", async () => {
+        const env = startFixture();
+        try {
+            await waitFor(() => env.marks("candidate").length === 2);
+            const row = env.win.document.querySelector(".danmaku-info-danmaku");
+            row.dispatchEvent(new env.win.MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+            const editor = env.shadow().querySelector('section[aria-label="创建弹幕规则"]') as HTMLElement;
+            expect(editor.querySelector("time").textContent).toBe("9:10");
+            expect(editor.textContent).toContain("片场见");
+            const role = editor.querySelector("select");
+            role.value = "end";
+            role.dispatchEvent(new env.win.Event("change"));
+            editor.querySelector("form").dispatchEvent(new env.win.Event("submit", { cancelable: true }));
+            await waitFor(() => Object.values(env.saved).some((item: { format?: string }) => item.format === "end"));
+        } finally {
+            env.win.close();
+        }
+    });
+
+    test("automatically approves on a new view, preserves paused autoplay, and can be cancelled", async () => {
+        const env = startFixture(false, { danmakuAutoApprove: true });
+        try {
+            await waitFor(() => env.marks("approved").length === 2);
+            const panel = env.shadow().querySelector<HTMLElement>("#danmaku-review-panel");
+            expect(panel.hidden).toBe(true);
+            expect(env.video.paused).toBe(true);
+            await env.video.play();
+            expect(env.video.paused).toBe(false);
+            env.video.currentTime = 155;
+            expect(env.video.currentTime).toBe(288);
+            env.choose("弹幕空降");
+            env.choose("取消本次跳过");
+            env.video.currentTime = 738;
+            expect(env.video.currentTime).toBe(738);
+            expect(env.marks("approved")).toHaveLength(0);
+            expect(env.marks("skipped")).toHaveLength(0);
+        } finally {
+            env.win.close();
+        }
+    });
+
+    test("switches to automatic approval while waiting for the playback decision", async () => {
+        const env = startFixture();
+        try {
+            await env.video.play();
+            await waitFor(() => env.marks("candidate").length === 2);
+            expect(env.video.paused).toBe(true);
+            env.chrome.storage.local.set({ danmakuAutoApprove: true });
+            await waitFor(() => env.marks("approved").length === 2 && !env.video.paused);
+        } finally {
             env.win.close();
         }
     });

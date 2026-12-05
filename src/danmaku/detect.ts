@@ -7,8 +7,11 @@ export interface Danmaku {
 export interface HintRule {
     id: string;
     keyword: string;
-    format: "compact" | "explicit";
+    format: "compact" | "explicit" | "start" | "end";
+    position?: "before" | "after";
 }
+
+export type HintTemplate = Omit<HintRule, "id">;
 
 export interface Interval {
     start: number;
@@ -85,6 +88,79 @@ function explicitTimes(text: string): TimeToken[] {
     return times.filter(entry => Number.isFinite(entry.time)).sort((a, b) => a.start - b.start);
 }
 
+function compactTimes(text: string): TimeToken[] {
+    return [...text.matchAll(new RegExp(compact, "g"))].map(match => ({
+        start: match.index,
+        end: match.index + match[0].length,
+        time: compactSeconds(match[1]),
+    })).filter(token => Number.isFinite(token.time));
+}
+
+const isMarker = (rule: HintTemplate): boolean => rule.format === "start" || rule.format === "end";
+const adjacentSeparators = /^[\s·:：、,，.!！"“”'「」【】()[\]<>→~～_-]*/;
+const adjacentEnd = /[\s·:：、,，.!！"“”'「」【】()[\]<>→~～_-]*$/;
+
+function beforeToken(text: string, token: TimeToken): string {
+    return text.slice(0, token.start).replace(adjacentEnd, "");
+}
+
+function afterToken(text: string, token: TimeToken): string {
+    return text.slice(token.end).replace(adjacentSeparators, "");
+}
+
+function matchesToken(text: string, token: TimeToken, rule: HintTemplate): boolean {
+    const keyword = normalize(rule.keyword);
+    if (rule.position === "before") return beforeToken(text, token).endsWith(keyword);
+    if (rule.position === "after") return afterToken(text, token).startsWith(keyword);
+    return text.includes(keyword);
+}
+
+export function teachKeyword(example: Danmaku, time: number, template: HintTemplate): HintTemplate | null {
+    const text = normalize(example.text);
+    const tokens = template.format === "compact" ? compactTimes(text) : explicitTimes(text);
+    const positions = [template.position, template.position === "before" ? "after" : "before"] as const;
+    for (const position of positions) {
+        const rule = { ...template, position };
+        if (tokens.some(token => token.time === time && matchesToken(text, token, rule))) return rule;
+    }
+    return null;
+}
+
+interface RuleChoice {
+    time: number;
+    text: string;
+    template?: HintTemplate;
+}
+
+export function learnFromDanmaku(item: Danmaku, duration: number): { choices: RuleChoice[]; range: Interval } {
+    const text = normalize(item.text);
+    const clocks = explicitTimes(text);
+    const choices: RuleChoice[] = [];
+    const asChoice = (token: TimeToken, format: "compact" | "explicit") => {
+        if (!validInterval(item.time, token.time, duration) || choices.some(choice => choice.time === token.time)) return;
+        const before = beforeToken(text, token).match(/[a-z\u3400-\u9fff]{2,}$/)?.[0] ?? "";
+        const after = afterToken(text, token).match(/^[a-z\u3400-\u9fff]{2,}/)?.[0] ?? "";
+        const compactPhrase = (value: string, atEnd: boolean) => {
+            const length = /[\u3400-\u9fff]/.test(value) ? 3 : 16;
+            return atEnd ? value.slice(-length) : value.slice(0, length);
+        };
+        let template: HintTemplate | undefined;
+        if (after) template = { keyword: compactPhrase(after, false), format, position: "after" };
+        else if (before) template = { keyword: compactPhrase(before, true), format, position: "before" };
+        choices.push({ time: token.time, text: text.slice(token.start, token.end), template });
+    };
+    for (const token of clocks) asChoice(token, "explicit");
+    for (const token of compactTimes(text)) {
+        if (!clocks.some(clock => token.start < clock.end && token.end > clock.start)) asChoice(token, "compact");
+    }
+    const explicitRange = clocks.length === 2 && rangeConnector.test(text.slice(clocks[0].end, clocks[1].start)) &&
+        validInterval(clocks[0].time, clocks[1].time, duration);
+    return {
+        choices,
+        range: explicitRange ? { start: clocks[0].time, end: clocks[1].time } : { start: item.time, end: choices[0]?.time },
+    };
+}
+
 function readHint(item: Danmaku, text: string, times: TimeToken[], duration: number, rules: HintRule[]): Hint | null {
     const hasCue = jump.test(text);
     if (times.length === 2 && (hasCue || ad.test(text)) &&
@@ -92,28 +168,36 @@ function readHint(item: Danmaku, text: string, times: TimeToken[], duration: num
         validInterval(times[0].time, times[1].time, duration, 5)) {
         return { item, start: times[0].time, end: times[1].time, weight: 4, explicitRange: true };
     }
+
+    const known = rules.filter(rule => !isMarker(rule) && text.includes(normalize(rule.keyword)));
+    const fromToken = (token: TimeToken, weight: number): Hint =>
+        ({ item, start: item.time, end: token.time, weight, explicitRange: false });
+
+    const learnedTargets = new Map<number, TimeToken>();
+    const pool = known.some(rule => rule.format === "compact") ? compactTimes(text) : [];
+    for (const rule of known) {
+        const tokens = rule.format === "compact" ? [...times, ...pool.filter(token =>
+            !times.some(clock => token.start < clock.end && token.end > clock.start))] : times;
+        for (const token of tokens) if (matchesToken(text, token, rule)) learnedTargets.set(token.time, token);
+    }
+    if (learnedTargets.size) {
+        const [token] = learnedTargets.values();
+        return learnedTargets.size === 1 && validInterval(item.time, token.time, duration, 5) ? fromToken(token, 3) : null;
+    }
     if (times.length > 1) return null;
-    const custom = rules.find(rule => text.includes(normalize(rule.keyword)));
     if (times.length === 1) {
         const token = times[0];
         const rest = text.slice(0, token.start) + text.slice(token.end);
         const standalone = /^[\s!。！~～←→↑↓]*$/.test(rest);
-        if ((hasCue || standalone || custom) && !startMarker.test(text) && validInterval(item.time, token.time, duration, 5)) {
-            return { item, start: item.time, end: token.time, weight: hasCue || custom ? 3 : 1, explicitRange: false };
-        }
-        return null;
+        return (hasCue || standalone) && !startMarker.test(text) && validInterval(item.time, token.time, duration, 5)
+            ? fromToken(token, hasCue ? 3 : 1) : null;
     }
 
     const targets = new Set<number>();
     for (const match of text.matchAll(disguisedTime)) targets.add(compactSeconds(match[1] || match[2]));
-    if (rules.some(rule => rule.format === "compact" && text.includes(normalize(rule.keyword)))) {
-        for (const match of text.matchAll(new RegExp(compact, "g"))) targets.add(compactSeconds(match[1]));
-    }
     const [target] = targets;
-    if (targets.size === 1 && validInterval(item.time, target, duration, 5)) {
-        return { item, start: item.time, end: target, weight: custom ? 3 : 1, explicitRange: false };
-    }
-    return null;
+    return targets.size === 1 && validInterval(item.time, target, duration, 5)
+        ? { item, start: item.time, end: target, weight: 1, explicitRange: false } : null;
 }
 
 export function validInterval(start: number, end: number, duration: number, minimum = 0.25): boolean {
@@ -143,10 +227,10 @@ export function detectSuggestions(items: Danmaku[], duration: number, rules: Hin
         const times = explicitTimes(text);
         const hint = readHint(item, text, times, duration, rules);
         if (hint) hints.push(hint);
-        if (!times.length && !/\d/.test(text)) {
-            if (startMarker.test(text)) starts.push(item);
-            if (endMarker.test(text)) ends.push(item);
-        }
+        if (!hint && (rules.some(rule => rule.format === "start" && text.includes(normalize(rule.keyword))) ||
+            (!times.length && !/\d/.test(text) && startMarker.test(text)))) starts.push(item);
+        if (!hint && (rules.some(rule => rule.format === "end" && text.includes(normalize(rule.keyword))) ||
+            (!times.length && !/\d/.test(text) && endMarker.test(text)))) ends.push(item);
     }
 
     starts.sort((a, b) => a.time - b.time);

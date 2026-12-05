@@ -146,9 +146,9 @@ test("saves and manages rules locally, with no carryover to a different part", a
     await expect.poll(() => requests.includes("4321:3")).toBe(true);
     await expect.poll(() => page.locator("video").evaluate(video => video.paused)).toBe(false);
     await expect(panel.getByText("2:34 → 4:48")).not.toBeVisible();
-    await options.getByRole("switch", { name: "播放前提醒" }).uncheck();
+    await options.getByRole("switch", { name: "启用弹幕空降" }).uncheck();
     await expect(page.getByRole("button", { name: "弹幕空降" })).not.toBeVisible();
-    await options.getByRole("switch", { name: "播放前提醒" }).check();
+    await options.getByRole("switch", { name: "启用弹幕空降" }).check();
     await expect(page.getByRole("button", { name: /弹幕空降/ })).toBeVisible();
 });
 

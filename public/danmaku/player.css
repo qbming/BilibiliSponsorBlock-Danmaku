@@ -54,3 +54,13 @@ summary { width: fit-content; cursor: pointer; color: var(--dan-blue); font-size
 .toast { pointer-events: auto; max-width: 100%; padding: 5px 8px; background: rgba(24, 25, 28, .92); color: #fff; border-radius: 8px; font-size: 12px; }
 .toast .button { min-height: 25px; padding: 2px 7px; margin-left: 6px; font-size: inherit; color: #82dfff; }
 .toast .button:hover { background: rgba(255, 255, 255, .12); }
+.track-legend { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--dan-muted); font-size: 11px; }
+.track-legend span::before { display: inline-block; content: ""; width: 9px; height: 4px; margin: 0 4px 2px 0; border-radius: 1px; }
+.track-legend .candidate::before { background: repeating-linear-gradient(135deg, #efae34 0 3px, #715420 3px 5px); }
+.track-legend .approved::before { background: #13b8f2; }
+.track-legend .skipped::before { background: #53d29c; }
+.rule-sample p, .danmaku-search li { overflow-wrap: anywhere; }
+.rule-switch { display: flex; gap: 6px; align-items: center; }
+.danmaku-search ul { list-style: none; display: grid; gap: 5px; padding: 0; margin: 7px 0 0; }
+.danmaku-search li { display: grid; grid-template-columns: 40px minmax(0, 1fr) max-content; gap: 6px; align-items: center; }
+.danmaku-search li .button { min-height: 25px; padding: 2px 5px; font-size: 11px; }

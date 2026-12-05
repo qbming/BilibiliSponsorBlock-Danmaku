@@ -1,9 +1,10 @@
 import { validCid } from "./api";
-import { HintRule, Interval, normalize, validInterval } from "./detect";
+import { HintRule, HintTemplate, Interval, normalize, validInterval } from "./detect";
 
 const hintPrefix = "danmakuHint:";
 const intervalPrefix = "danmakuInterval:";
 const enabledKey = "danmakuEnabled";
+export const autoApproveKey = "danmakuAutoApprove";
 
 export interface LocalInterval extends Interval {
     id: string;
@@ -13,6 +14,7 @@ export interface LocalInterval extends Interval {
 
 export interface LibraryState {
     enabled: boolean;
+    autoApprove: boolean;
     rules: HintRule[];
     intervals: LocalInterval[];
 }
@@ -51,7 +53,9 @@ export function isHintRule(value: unknown): value is HintRule {
     const rule = value as HintRule;
     return Boolean(rule && typeof rule.id === "string" && typeof rule.keyword === "string" &&
         normalize(rule.keyword).length >= 2 && rule.keyword.length <= 40 &&
-        ["compact", "explicit"].includes(rule.format));
+        ["compact", "explicit", "start", "end"].includes(rule.format) &&
+        (rule.position === undefined || (["compact", "explicit"].includes(rule.format) &&
+            ["before", "after"].includes(rule.position))));
 }
 
 function isLocalInterval(value: unknown): value is LocalInterval {
@@ -68,7 +72,7 @@ export async function readRules(): Promise<LibraryState> {
         if (isHintRule(value) && key === hintPrefix + value.id) rules.push(value);
         if (isLocalInterval(value) && key === intervalPrefix + value.id) intervals.push(value);
     }
-    return { enabled: stored[enabledKey] !== false, rules, intervals };
+    return { enabled: stored[enabledKey] !== false, autoApprove: stored[autoApproveKey] === true, rules, intervals };
 }
 
 export async function readLegacyIntervals(videoId: string, cid: string): Promise<Interval[]> {
@@ -84,15 +88,20 @@ export async function readLegacyIntervals(videoId: string, cid: string): Promise
 }
 
 export function isRulesChange(changes: Record<string, chrome.storage.StorageChange>): boolean {
-    return Object.keys(changes).some(key => key === enabledKey || key.startsWith(hintPrefix) || key.startsWith(intervalPrefix));
+    return Object.keys(changes).some(key => key === enabledKey || key === autoApproveKey || key.startsWith(hintPrefix) || key.startsWith(intervalPrefix));
 }
 
 export function setEnabled(enabled: boolean): Promise<void> {
     return setStorage({ [enabledKey]: enabled });
 }
 
-export function saveHintRule(keyword: string, format: HintRule["format"], id: string = crypto.randomUUID()): Promise<void> {
-    const rule = { id, keyword: keyword.trim(), format };
+export function setAutoApprove(enabled: boolean): Promise<void> {
+    return setStorage({ [autoApproveKey]: enabled });
+}
+
+export function saveHintRule(keyword: string, format: HintRule["format"], id: string = crypto.randomUUID(),
+    position?: HintRule["position"]): Promise<void> {
+    const rule = { id, keyword: keyword.trim(), format, ...(position ? { position } : {}) };
     if (!isHintRule(rule)) return Promise.reject(new Error("请输入 2–40 个字符的关键词。"));
     return setStorage({ [hintPrefix + id]: rule });
 }
@@ -109,4 +118,24 @@ export function saveInterval(cid: string, title: string, range: Interval, id: st
 
 export function deleteInterval(id: string): Promise<void> {
     return remove(intervalPrefix + id);
+}
+
+/** Save the episode interval and reusable hint in one local-storage write. */
+export async function saveDanmakuExample(template?: HintTemplate, range?: Omit<LocalInterval, "id">): Promise<void> {
+    if (!template && !range) throw new Error("请填写跳过区间或选择暗号的用途。");
+    const values: Record<string, unknown> = {};
+    if (template) {
+        // The same learned example can be saved again from another tab.
+        const id = "learned:" + JSON.stringify([template.format, template.position ?? "", normalize(template.keyword)]);
+        const rule = { ...template, id, keyword: template.keyword.trim() };
+        if (!isHintRule(rule)) throw new Error("请保留 2–40 个字符的暗号。");
+        values[hintPrefix + id] = rule;
+    }
+    if (range) {
+        const id = "learned:" + JSON.stringify([range.cid, range.start, range.end]);
+        const interval = { ...range, id, title: range.title.trim().slice(0, 160) };
+        if (!isLocalInterval(interval)) throw new Error("请输入有效的跳过区间。");
+        values[intervalPrefix + id] = interval;
+    }
+    await setStorage(values);
 }

@@ -21,7 +21,7 @@ class BuildManifest {
                 // Firefox and Safari MV2 load the main-world bridge via the isolated entry.
                 const matches = ["https://www.bilibili.com/*", "https://player.bilibili.com/*"];
                 const shared = { matches, all_frames: true, run_at: "document_start" };
-                manifest.content_scripts = [{ ...shared, js: ["js/content.js"] }];
+                manifest.content_scripts = [{ ...shared, js: ["js/content.js"], css: ["danmaku/decorations.css"] }];
                 if (manifest.manifest_version === 3) {
                     manifest.content_scripts.push({ ...shared, js: ["js/document.js"], world: "MAIN" });
                 }

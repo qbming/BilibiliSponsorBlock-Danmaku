@@ -11,7 +11,7 @@ const keyword = doc.querySelector<HTMLInputElement>("#keyword");
 const format = doc.querySelector<HTMLSelectElement>("#format");
 const submit = doc.querySelector<HTMLButtonElement>("#submit");
 const cancel = doc.querySelector<HTMLButtonElement>("#cancel");
-let editing: string | undefined;
+let editing: HintRule | undefined;
 
 function resetForm() {
     editing = undefined;
@@ -25,7 +25,8 @@ form.onsubmit = async event => {
     event.preventDefault();
     submit.disabled = true;
     try {
-        await saveHintRule(keyword.value, format.value as HintRule["format"], editing);
+        const kind = format.value as HintRule["format"];
+        await saveHintRule(keyword.value, kind, editing?.id, kind === editing?.format ? editing.position : undefined);
         resetForm();
         report("识别规则已保存。");
     } catch (error) {
@@ -62,12 +63,14 @@ function item(title: string, detail: string, edit: () => void, remove: () => Pro
 }
 
 function render(state: LibraryState): void {
-    if (editing && !state.rules.some(rule => rule.id === editing)) resetForm();
+    if (editing && !state.rules.some(rule => rule.id === editing.id)) resetForm();
     rules.replaceChildren(...state.rules.map(rule => item(
         rule.keyword,
-        rule.format === "compact" ? "紧凑数字与时间格式" : "时间格式",
+        rule.format === "start" ? "提示广告开始" : rule.format === "end" ? "提示广告结束" :
+            rule.position === "after" ? "识别暗号前面的时间" : rule.position === "before" ? "识别暗号后面的时间" :
+                rule.format === "compact" ? "紧凑数字与时间格式" : "时间格式",
         () => {
-            editing = rule.id;
+            editing = rule;
             keyword.value = rule.keyword;
             format.value = rule.format;
             submit.textContent = "保存修改";

@@ -37,6 +37,10 @@ async function videoInfo(id: string, part: number): Promise<VideoInfo> {
 }
 
 async function handle(requestData: ApiMessage): Promise<unknown> {
+    if (requestData.message === "danmaku/settings") {
+        await chrome.runtime.openOptionsPage();
+        return true;
+    }
     if (requestData.message === "danmaku/video" && validVideoId(requestData.id) &&
         Number.isInteger(requestData.part) && requestData.part >= 1 && requestData.part <= 10000) {
         return videoInfo(requestData.id, requestData.part);
@@ -56,7 +60,7 @@ async function handle(requestData: ApiMessage): Promise<unknown> {
 
 chrome.runtime.onMessage.addListener((message: ApiMessage, sender, reply: (response: ApiResponse<unknown>) => void) => {
     if (sender.id !== chrome.runtime.id || !/^https:\/\/(?:www|player)\.bilibili\.com\//.test(sender.url ?? "") ||
-        !["danmaku/video", "danmaku/segment", "danmaku/xml"].includes(message?.message)) return false;
+        !["danmaku/video", "danmaku/segment", "danmaku/xml", "danmaku/settings"].includes(message?.message)) return false;
     void handle(message).then(data => reply({ ok: true, data }), () => reply({ ok: false }));
     return true;
 });

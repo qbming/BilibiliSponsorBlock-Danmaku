@@ -1,9 +1,12 @@
 import { getPlayerSurface, getPlayerSurfaces, observePlayerSurfaces } from "../player/PlayerSurface";
 import { getPropertyFromWindow } from "../utils/injectedScriptMessageUtils";
-import { callBilibili, scanDanmaku, SEGMENT_SECONDS, validCid, validVideoId, VideoInfo } from "./api";
-import { Danmaku, detectSuggestions, Interval, mergeIntervals, validInterval } from "./detect";
+import { sendExtensionRequest, scanDanmaku, SEGMENT_SECONDS, validCid, validVideoId, VideoInfo } from "./api";
+import { Danmaku, detectSuggestions, Interval, mergeIntervals, normalize, validInterval } from "./detect";
+import { pickNativeDanmaku } from "./nativeDanmaku";
+import { PlayerDecorations, TrackMark } from "./playerDecorations";
 import { PlayerUi, ReviewRow } from "./playerUi";
-import { isRulesChange, LibraryState, readLegacyIntervals, readRules, saveInterval } from "./storage";
+import { RuleDraft, ruleEditor } from "./ruleEditor";
+import { autoApproveKey, isRulesChange, LibraryState, readLegacyIntervals, readRules, saveDanmakuExample, saveInterval } from "./storage";
 
 interface Route {
     key: string;
@@ -50,8 +53,15 @@ function manifestMatches(route: Route, manifest: Manifest): boolean {
 const GRACE_MS = 6500;
 const UNKNOWN_TITLE = "当前视频";
 
+function openSettings(): void {
+    void sendExtensionRequest({ message: "danmaku/settings" }).catch(() => undefined);
+}
+
 class PlaybackSession {
     private readonly abort = new AbortController();
+    private readonly decoration = new PlayerDecorations(openSettings);
+    private readonly skipped = new Set<Interval>();
+    private readonly taught = new Map<string, Danmaku>();
     private video: HTMLVideoElement | null = null;
     private ui: PlayerUi | null = null;
     private rules?: LibraryState;
@@ -62,7 +72,12 @@ class PlaybackSession {
     private legacy: Interval[] = [];
     private coverage: Awaited<ReturnType<typeof scanDanmaku>>["coverage"] = "unavailable";
     private approved: Interval[] = [];
+    private preview: Interval[];
+    // A scan timeout releases playback, but only a user decision overrides
+    // automatic approval when suggestions arrive later in the same video.
     private decided = false;
+    private manualDecision = false;
+    private automaticDecision = false;
     private playbackStarted = false;
     private resumeRequested = false;
     private holding?: ReturnType<typeof setTimeout>;
@@ -91,9 +106,10 @@ class PlaybackSession {
             if (this.abort.signal.aborted) return;
             if (!this.rules.enabled) {
                 this.finish(false);
-                this.detach();
+                this.hideReview();
                 return;
             }
+            if (this.resumeRequested && !this.rules.autoApprove) this.ui?.setOpen(true);
             this.info = await this.resolveVideo();
             if (this.abort.signal.aborted) return;
             if (this.info.duration > SEGMENT_SECONDS * 2048) throw new Error("Video exceeds supported length");
@@ -112,11 +128,12 @@ class PlaybackSession {
 
         this.pending = false;
         this.rebuildRows();
-        if (this.rows.length && !this.decided && !this.playbackStarted && this.mediaReady) {
-            this.ui?.setOpen(true);
+        if (this.tryAutomatic()) return;
+        if (this.rows.length && !this.rules?.autoApprove && !this.decided && !this.playbackStarted && this.mediaReady) {
+            this.offerReview();
             clearTimeout(this.holding);
             this.holding = undefined;
-        } else if (!this.rows.length && this.resumeRequested) {
+        } else if (this.resumeRequested && (!this.rows.length || this.rules?.autoApprove && !this.ui?.isEditing)) {
             this.finish(false, false);
             return;
         }
@@ -126,7 +143,7 @@ class PlaybackSession {
     private async resolveVideo(): Promise<VideoInfo> {
         if (this.route.videoId && !this.route.manifestOnly && !this.route.cid) {
             try {
-                return await callBilibili<VideoInfo>({ message: "danmaku/video", id: this.route.videoId, part: this.route.part });
+                return await sendExtensionRequest<VideoInfo>({ message: "danmaku/video", id: this.route.videoId, part: this.route.part });
             } catch {
                 // The page's current manifest can supply a CID when anonymous metadata is unavailable.
             }
@@ -156,16 +173,20 @@ class PlaybackSession {
             if (!video.paused && video.currentTime > 1 && this.mediaReady) this.playbackStarted = true;
         }
         if (this.previousSrc && video.currentSrc && video.currentSrc !== this.previousSrc) this.mediaReady = true;
+        this.syncDecorations();
         if (this.rules?.enabled === false) return;
         const surface = getPlayerSurface(video);
         const container = surface.overlayHost(video) ?? video.closest<HTMLElement>(".bpx-player-container, #bilibili-player");
         if (!container) return;
-        if (this.ui?.host.ownerDocument === video.ownerDocument && this.ui.host.parentElement === container) return;
+        if (this.ui?.host.ownerDocument === video.ownerDocument && this.ui.host.parentElement === container) {
+            this.tryAutomatic();
+            return;
+        }
         this.ui?.destroy();
         this.ui = new PlayerUi(video.ownerDocument, () => { void this.open(); });
         this.ui.attach(container);
         this.render();
-        this.offerReview();
+        if (!this.tryAutomatic()) this.offerReview();
     }
 
     loaded(video: HTMLVideoElement, event: string): void {
@@ -173,40 +194,90 @@ class PlaybackSession {
         if (event === "loadstart" && this.route.manifestOnly && this.info) {
             this.verifying = true;
             clearTimeout(this.skipTimer);
+            this.syncDecorations();
             return;
         }
         this.mediaReady = true;
-        this.offerReview();
+        if (!this.tryAutomatic()) this.offerReview();
+        this.syncDecorations();
     }
 
     confirmMedia(video: HTMLVideoElement): void {
         if (video !== this.video || !this.verifying || video.readyState < HTMLMediaElement.HAVE_METADATA) return;
         this.verifying = false;
-        this.schedule(true);
+        if (!this.tryAutomatic()) this.schedule(true);
+        this.syncDecorations();
+    }
+
+    private tryAutomatic(): boolean {
+        if (!this.rules?.autoApprove || !this.video || this.pending || !this.mediaReady || this.verifying ||
+            this.manualDecision || this.automaticDecision || this.ui?.isEditing) return false;
+        const ranges = this.rows.filter(row => row.kind !== "draft" && validInterval(row.start, row.end, this.duration()));
+        if (!ranges.length) return false;
+        this.automaticDecision = true;
+        this.approve(ranges, false);
+        return true;
     }
 
     private offerReview(): void {
-        if (this.mediaReady && this.rows.length && !this.decided && !this.playbackStarted) this.ui?.setOpen(true);
+        if (!this.rules?.autoApprove && this.mediaReady && this.rows.length && !this.decided && !this.playbackStarted) {
+            this.ui?.setOpen(true);
+        }
+    }
+
+    private approve(intervals: Interval[], manual: boolean): void {
+        this.manualDecision = manual;
+        if (manual) this.automaticDecision = false;
+        this.approved = mergeIntervals(intervals);
+        this.skipped.clear();
+        this.finish(manual && !this.playbackStarted);
+        this.schedule(true);
+    }
+
+    private syncDecorations(): void {
+        if (!this.video) return;
+        let marks: TrackMark[] = [];
+        if (this.rules?.enabled !== false && this.mediaReady && !this.verifying) {
+            if (this.approved.length) {
+                marks = this.approved.map(range => ({ ...range, state: this.skipped.has(range) ? "skipped" : "approved" }));
+            } else if (!this.decided || this.ui?.isOpen) {
+                marks = (this.preview ?? this.rows).map(({ start, end }) => ({ start, end, state: "candidate" }));
+            }
+        }
+        this.decoration.sync(this.video, marks, this.duration());
+    }
+
+    private hideReview(): void {
+        this.ui?.destroy();
+        this.ui = null;
+        this.syncDecorations();
     }
 
     detach(): void {
         this.ui?.destroy();
         this.ui = null;
         this.video = null;
+        this.decoration.destroy();
         clearTimeout(this.skipTimer);
     }
 
+    private searchableItems(): Danmaku[] {
+        return this.taught.size ? [...this.items, ...this.taught.values()] : this.items;
+    }
+
     private rebuildRows(): void {
-        if (!this.info) {
+        this.preview = undefined;
+        if (!this.info || !this.rules) {
             this.rows = [];
             return;
         }
-        const { cid, duration } = this.info;
+        const { cid } = this.info;
+        const duration = this.duration();
         const saved: ReviewRow[] = this.rules.intervals.filter(range => range.cid === cid &&
             validInterval(range.start, range.end, duration)).map(range => ({ ...range, kind: "saved" }));
         const drafts: ReviewRow[] = this.legacy.filter(range => validInterval(range.start, range.end, duration))
             .map(range => ({ ...range, kind: "draft" }));
-        const matches = detectSuggestions(this.items, duration, this.rules.rules);
+        const matches = detectSuggestions(this.searchableItems(), duration, this.rules.rules);
         const rows: ReviewRow[] = [...saved, ...drafts, ...matches];
         this.rows = rows.sort((a, b) => a.start - b.start).reduce<ReviewRow[]>((result, row) => {
             const same = result.find(other => Math.abs(row.start - other.start) <= 1 && Math.abs(row.end - other.end) <= 1);
@@ -237,16 +308,27 @@ class PlaybackSession {
         return true;
     }
 
-    async settingsChanged(): Promise<boolean> {
+    async settingsChanged(autoChanged: boolean): Promise<boolean> {
         const rules = await readRules().catch(() => undefined);
         if (!rules || this.ended) return true;
         if (rules.enabled === false) {
             this.abort.abort();
             this.rules = rules;
             this.approved = [];
+            this.skipped.clear();
             this.finish(false);
-            this.detach();
+            this.hideReview();
             return false;
+        }
+        if (autoChanged && this.rules?.enabled !== false) {
+            this.rules = rules;
+            this.rebuildRows();
+            if (!rules.autoApprove && this.automaticDecision) {
+                this.automaticDecision = false;
+                this.approved = [];
+                this.skipped.clear();
+            }
+            if (!this.tryAutomatic()) this.render();
         }
         return true;
     }
@@ -258,7 +340,8 @@ class PlaybackSession {
             : !this.info ? "暂时无法定位当前分 P，可以重新扫描。"
             : this.coverage === "partial" ? "仅获取到部分弹幕，建议可能有遗漏。"
             : this.coverage === "unavailable" ? "暂时无法读取弹幕，可以手动标记区间。"
-            : this.rows.length ? "请核对弹幕依据与区间。确认后，播放器会在所选区间自动跳过。"
+            : this.rows.length ? this.automaticDecision ? "已自动采用建议区间，可取消本次跳过。"
+                : "请核对弹幕依据与区间。确认后，播放器会在所选区间自动跳过。"
             : "没有发现足够的空降线索。";
         this.ui?.render({
             title: this.info?.title || document.querySelector("h1")?.textContent?.trim() || UNKNOWN_TITLE,
@@ -270,22 +353,94 @@ class PlaybackSession {
             rows: this.rows.filter(row => validInterval(row.start, row.end, limit)),
         }, {
             apply: intervals => {
-                if (!this.mediaReady) return;
-                this.approved = mergeIntervals(intervals);
-                this.finish(!this.playbackStarted);
-                this.schedule(true);
+                if (this.mediaReady && !this.verifying) this.approve(intervals, true);
             },
-            dismiss: () => { if (!this.approved.length) this.finish(false); },
-            resume: () => { this.approved = []; this.finish(!this.playbackStarted); },
+            dismiss: () => {
+                if (!this.approved.length) {
+                    this.manualDecision = true;
+                    this.finish(false);
+                }
+            },
+            resume: () => {
+                this.manualDecision = true;
+                this.automaticDecision = false;
+                this.approved = [];
+                this.skipped.clear();
+                this.finish(!this.playbackStarted);
+            },
             store: async (interval, id) => {
                 if (!this.info || this.ended || !validInterval(interval.start, interval.end, this.duration())) {
                     throw new Error("Video or interval unavailable");
                 }
                 return saveInterval(this.info.cid, this.info.title || document.title, interval, id);
             },
-            openRules: () => { void chrome.runtime.openOptionsPage(); },
+            openRules: openSettings,
+            preview: intervals => {
+                this.preview = intervals;
+                this.syncDecorations();
+            },
+            teach: item => this.showRuleEditor(item),
+            search: query => this.search(query),
             retry: !this.pending && this.coverage !== "complete" ? this.retry : undefined,
         });
+        this.syncDecorations();
+    }
+
+    private search(query: string): Danmaku[] {
+        const text = normalize(query).slice(0, 100);
+        const near = this.video?.currentTime ?? 0;
+        const found: Danmaku[] = [];
+        for (const item of this.searchableItems()) {
+            if (text ? !normalize(item.text).includes(text) : Math.abs(item.time - near) > 25) continue;
+            found.push(item);
+            if (found.length === 20) break;
+        }
+        return found.sort((a, b) => a.time - b.time);
+    }
+
+    onDanmakuContext(event: MouseEvent): boolean {
+        if (!this.video || !this.ui || !this.mediaReady || this.verifying || this.video.ownerDocument !== (event.target as Node)?.ownerDocument) {
+            return false;
+        }
+        const item = pickNativeDanmaku(event, this.video, this.searchableItems());
+        if (!item) return false;
+        this.showRuleEditor(item);
+        return true;
+    }
+
+    private showRuleEditor(item: Danmaku): void {
+        const ui = this.ui;
+        if (!ui || !this.mediaReady || this.verifying) return;
+        const duration = this.duration() || Infinity;
+        ui.showEditor(ruleEditor(ui.host.ownerDocument, item, duration, Boolean(this.info),
+            () => {
+                ui.closeEditor();
+                this.tryAutomatic();
+            }, draft => this.commitExample(item, draft, ui)));
+    }
+
+    private async commitExample(item: Danmaku, draft: RuleDraft, ui: PlayerUi): Promise<void> {
+        if (this.ended || this.ui !== ui || !this.mediaReady || this.verifying) throw new Error("视频已切换，请重新选择弹幕。");
+        let saved: Parameters<typeof saveDanmakuExample>[1];
+        if (draft.interval) {
+            if (!this.info || !validInterval(draft.interval.start, draft.interval.end, this.duration())) {
+                throw new Error("请检查起止时间和视频时长。");
+            }
+            saved = { ...draft.interval, cid: this.info.cid, title: this.info.title || document.title };
+        }
+        await saveDanmakuExample(draft.template, saved);
+        if (this.ended || this.ui !== ui) return;
+        const key = normalize(item.text);
+        if (!this.items.some(comment => normalize(comment.text) === key && Math.abs(comment.time - item.time) <= 1)) {
+            this.taught.set(`${item.time}:${key}`, item);
+        }
+        this.rules = await readRules();
+        if (this.ended || this.ui !== ui || !this.rules.enabled) return;
+        this.rebuildRows();
+        this.render();
+        ui.closeEditor();
+        ui.flash(draft.template ? "已保存暗号规则。" : "已保存本集区间。");
+        this.tryAutomatic();
     }
 
     private duration(): number {
@@ -297,10 +452,10 @@ class PlaybackSession {
 
     onPlay(video: HTMLVideoElement): void {
         if (!this.mediaReady || this.video !== video || this.rules?.enabled === false) return;
-        if (!this.decided && !this.playbackStarted && (this.pending || this.rows.length)) {
+        if (!this.decided && !this.playbackStarted && (this.pending || this.rows.length && !this.rules?.autoApprove)) {
             this.resumeRequested = true;
             video.pause();
-            this.ui?.setOpen(true);
+            if (this.rules && !this.rules.autoApprove) this.ui?.setOpen(true);
             if (this.pending && !this.holding) {
                 this.holding = setTimeout(() => this.finish(false, false), GRACE_MS);
             }
@@ -334,10 +489,13 @@ class PlaybackSession {
         if (!range) return;
         if (now >= range.start) {
             if (!allowSeek || (video.paused && this.playbackStarted)) return;
+            this.skipped.add(range);
             video.currentTime = range.end;
+            this.syncDecorations();
             this.ui?.showSkip(now, range.end, () => {
                 if (this.ended || video !== this.video) return;
                 this.approved = this.approved.filter(item => item !== range);
+                this.skipped.delete(range);
                 video.currentTime = now;
                 this.render();
                 this.schedule(false);
@@ -434,9 +592,19 @@ function onMedia(event: Event): void {
 }
 
 const mediaEvents = ["play", "playing", "pause", "waiting", "timeupdate", "seeking", "ratechange", "loadstart", "loadedmetadata"];
+function onContext(event: MouseEvent): void {
+    if (!bound || getRoute()?.key !== session?.route.key) refresh();
+    if (!session?.onDanmakuContext(event)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+}
 observePlayerSurfaces(surface => {
     for (const event of mediaEvents) surface.document.addEventListener(event, onMedia, true);
-    return () => { for (const event of mediaEvents) surface.document.removeEventListener(event, onMedia, true); };
+    surface.window.addEventListener("contextmenu", onContext, true);
+    return () => {
+        for (const event of mediaEvents) surface.document.removeEventListener(event, onMedia, true);
+        surface.window.removeEventListener("contextmenu", onContext, true);
+    };
 });
 document.addEventListener("fullscreenchange", refresh);
 window.addEventListener("popstate", refresh);
@@ -451,7 +619,7 @@ refresh();
 chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local" || !isRulesChange(changes) || !session) return;
     const current = session;
-    void current.settingsChanged().then(enabled => {
+    void current.settingsChanged(Boolean(changes[autoApproveKey])).then(enabled => {
         if (enabled && current === session && changes.danmakuEnabled?.newValue === true) {
             createSession(current.route, null, undefined, !bound?.paused);
         }

@@ -37,6 +37,7 @@ export function intervalInputs(doc: Document, range: Interval): {
     node: HTMLElement;
     read: (duration: number) => Interval | null;
     onChange: (callback: () => void) => void;
+    write: (range: Interval) => void;
     focus: () => void;
 } {
     const node = element(doc, "div", "time-fields");
@@ -45,7 +46,7 @@ export function intervalInputs(doc: Document, range: Interval): {
         const input = element(doc, "input");
         input.type = "text";
         input.placeholder = "0:00";
-        input.value = editableTime(value);
+        input.value = Number.isFinite(value) ? editableTime(value) : "";
         field.append(input);
         node.append(field);
         return input;
@@ -62,6 +63,10 @@ export function intervalInputs(doc: Document, range: Interval): {
         onChange(callback) {
             start.addEventListener("input", callback);
             end.addEventListener("input", callback);
+        },
+        write(next) {
+            start.value = Number.isFinite(next.start) ? editableTime(next.start) : "";
+            end.value = Number.isFinite(next.end) ? editableTime(next.end) : "";
         },
         focus() { start.focus(); },
     };

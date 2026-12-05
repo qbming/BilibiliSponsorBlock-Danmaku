@@ -19,8 +19,12 @@
         </header>
         <section class="settings-card">
             <label class="switch-row">
-                <span><strong>播放前提醒</strong><small>有建议时，核对弹幕与时间后再选择跳过。</small></span>
+                <span><strong>启用弹幕空降</strong><small>有建议时，核对弹幕与时间后再选择跳过。</small></span>
                 <input id="enabled" type="checkbox" role="switch" disabled>
+            </label>
+            <label class="switch-row">
+                <span><strong>自动同意跳过</strong><small>自动采用弹幕建议和本集规则</small></span>
+                <input id="auto-approve" type="checkbox" role="switch" disabled>
             </label>
         </section>
         <section class="settings-card" aria-labelledby="hint-heading">
@@ -36,6 +40,8 @@
                     <select id="format">
                         <option value="compact">紧凑数字与时间格式</option>
                         <option value="explicit">时间格式（4:48、4分48秒）</option>
+                        <option value="start">这句话表示开始跳过</option>
+                        <option value="end">这句话表示可以继续看</option>
                     </select>
                 </label>
                 <button id="submit" class="button primary" type="submit">添加规则</button>

@@ -50,3 +50,4 @@ body { margin: 0; }
 .interval-editor { margin-top: 9px; }
 .interval-editor .list-actions { margin-top: 8px; }
 .settings-status { min-height: 22px; }
+.switch-row + .switch-row { border-top: 1px solid var(--dan-border); padding-top: 10px; }

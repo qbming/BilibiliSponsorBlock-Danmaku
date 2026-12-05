@@ -9,6 +9,7 @@ export interface VideoInfo {
 }
 
 export type ApiMessage =
+    | { message: "danmaku/settings" }
     | { message: "danmaku/video"; id: string; part: number }
     | { message: "danmaku/segment"; cid: string; index: number }
     | { message: "danmaku/xml"; cid: string };
@@ -19,11 +20,11 @@ export const validVideoId = (value: unknown): value is string => typeof value ==
 
 export type ApiResponse<T> = { ok: true; data: T } | { ok: false };
 
-export function callBilibili<T>(message: ApiMessage): Promise<T> {
+export function sendExtensionRequest<T>(message: ApiMessage): Promise<T> {
     return new Promise((resolve, reject) => {
         chrome.runtime.sendMessage(message, (response: ApiResponse<T> | undefined) => {
             const error = chrome.runtime.lastError;
-            if (error || !response?.ok) reject(new Error("Bilibili request failed"));
+            if (error || !response?.ok) reject(new Error("Extension request failed"));
             else resolve(response.data);
         });
     });
@@ -59,7 +60,7 @@ export async function scanDanmaku(cid: string, duration: number, signal: AbortSi
         while (!signal.aborted && next <= total && consecutiveFailures < 4) {
             const index = next++;
             try {
-                const batch = await callBilibili<Danmaku[]>({ message: "danmaku/segment", cid, index });
+                const batch = await sendExtensionRequest<Danmaku[]>({ message: "danmaku/segment", cid, index });
                 if (!signal.aborted) collect(batch);
                 succeeded++;
                 consecutiveFailures = 0;
@@ -73,7 +74,7 @@ export async function scanDanmaku(cid: string, duration: number, signal: AbortSi
     if (!signal.aborted && succeeded === total) return { items: [...items.values()], coverage: "complete" };
     if (!signal.aborted) {
         try {
-            const xml = await callBilibili<string>({ message: "danmaku/xml", cid });
+            const xml = await sendExtensionRequest<string>({ message: "danmaku/xml", cid });
             if (!signal.aborted) collect(fromXml(xml));
             return { items: [...items.values()], coverage: "partial" };
         } catch {

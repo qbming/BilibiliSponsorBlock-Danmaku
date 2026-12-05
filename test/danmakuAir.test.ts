@@ -1,5 +1,5 @@
 import { describe, expect, test } from "@jest/globals";
-import { detectSuggestions, mergeIntervals } from "../src/danmaku/detect";
+import { detectSuggestions, learnFromDanmaku, mergeIntervals, teachKeyword } from "../src/danmaku/detect";
 import { decodeDanmaku } from "../src/danmaku/protobuf";
 
 describe("B站弹幕空降", () => {
@@ -47,6 +47,31 @@ describe("B站弹幕空降", () => {
             .toEqual([]);
         expect(detectSuggestions([{ time: 25, text: "坐地铁 12:04" }], 960, [{ id: "one", keyword: "地铁", format: "explicit" }]))
             .toEqual([expect.objectContaining({ end: 724 })]);
+    });
+
+    test("learns the text beside the chosen timestamp and prefers it over unrelated numbers", () => {
+        const item = { time: 160, text: "612号电梯直达" };
+        const example = learnFromDanmaku(item, 780);
+        expect(example.range).toEqual({ start: 160, end: 372 });
+        expect(example.choices[0].template).toEqual({ keyword: "号电梯", format: "compact", position: "after" });
+        const rule = { ...example.choices[0].template, id: "learned" };
+        expect(detectSuggestions([{ time: 131, text: "还有450步，快上528号电梯" }], 650, [rule]))
+            .toEqual([expect.objectContaining({ end: 328 })]);
+        expect(detectSuggestions([{ time: 130, text: "528步后去找号电梯" }], 650, [rule])).toEqual([]);
+    });
+
+    test("lets the user choose a literal phrase on the other side of a taught time", () => {
+        const item = { time: 105, text: "地铁 612 欢迎您" };
+        const rule = teachKeyword(item, 372, { keyword: "地铁", format: "compact", position: "after" });
+        expect(rule).toEqual({ keyword: "地铁", format: "compact", position: "before" });
+        expect(teachKeyword(item, 372, { keyword: "片场", format: "compact", position: "after" })).toBeNull();
+    });
+
+    test("pairs a learned time-free phrase with a known start marker", () => {
+        expect(detectSuggestions([
+            { time: 150, text: "恰饭开始" }, { time: 222, text: "片场见" },
+        ], 500, [{ id: "learned", keyword: "片场见", format: "end" }]))
+            .toEqual([expect.objectContaining({ start: 150, end: 222 })]);
     });
 
     test("can use actual posting times of ad start and restored content", () => {

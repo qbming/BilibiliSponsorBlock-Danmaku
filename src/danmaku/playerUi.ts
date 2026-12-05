@@ -27,6 +27,9 @@ interface Actions {
     resume: () => void;
     store: (interval: Interval, id?: string) => Promise<string>;
     openRules: () => void;
+    preview: (intervals: Interval[]) => void;
+    teach: (item: Danmaku) => void;
+    search: (query: string) => Danmaku[];
     retry?: () => void;
 }
 
@@ -38,6 +41,7 @@ export class PlayerUi {
     readonly host: HTMLElement;
     private readonly trigger: HTMLButtonElement;
     private readonly panel: HTMLElement;
+    private readonly editor: HTMLElement;
     private readonly toast: HTMLElement;
     private viewport: ResizeObserver | null = null;
     private toastTimer?: ReturnType<typeof setTimeout>;
@@ -53,7 +57,8 @@ export class PlayerUi {
         this.trigger.setAttribute("aria-controls", "danmaku-review-panel");
         this.trigger.onclick = () => {
             if (this.isOpen) {
-                this.panel.querySelector<HTMLButtonElement>(".close")?.click();
+                if (this.isEditing) this.editor.querySelector<HTMLButtonElement>("[data-cancel-editor]")?.click();
+                else this.panel.querySelector<HTMLButtonElement>(".close")?.click();
                 return;
             }
             onOpen();
@@ -63,14 +68,18 @@ export class PlayerUi {
         this.panel.setAttribute("aria-label", "弹幕空降");
         this.panel.id = "danmaku-review-panel";
         this.panel.hidden = true;
+        this.editor = element(doc, "section", "panel");
+        this.editor.setAttribute("aria-label", "创建弹幕规则");
+        this.editor.hidden = true;
         this.toast = element(doc, "div", "toast");
         this.toast.setAttribute("role", "status");
         this.toast.hidden = true;
-        shell.append(this.trigger, this.panel, this.toast);
+        shell.append(this.trigger, this.panel, this.editor, this.toast);
         shadow.append(style, shell);
         shell.addEventListener("keydown", event => {
-            if (event.key === "Escape" && !this.panel.hidden) {
-                this.panel.querySelector<HTMLButtonElement>(".close")?.click();
+            if (event.key === "Escape" && this.isOpen) {
+                if (!this.editor.hidden) this.editor.querySelector<HTMLButtonElement>("[data-cancel-editor]")?.click();
+                else this.panel.querySelector<HTMLButtonElement>(".close")?.click();
                 event.stopPropagation();
             }
             if (event.target instanceof this.doc.defaultView.HTMLElement && event.target.matches("input, select, button, summary")) {
@@ -96,15 +105,40 @@ export class PlayerUi {
         this.host.remove();
     }
 
-    get isOpen(): boolean { return !this.panel.hidden; }
+    get isOpen(): boolean { return !this.panel.hidden || this.isEditing; }
+    get isEditing(): boolean { return !this.editor.hidden; }
 
     setOpen(open: boolean, moveFocus = false): void {
-        this.panel.hidden = !open;
+        if (!open) {
+            this.editor.hidden = true;
+            this.editor.replaceChildren();
+        }
+        this.panel.hidden = !open || !this.editor.hidden;
         this.trigger.setAttribute("aria-expanded", String(open));
         if (moveFocus) {
-            if (open) this.panel.querySelector<HTMLElement>(".close")?.focus();
-            else this.trigger.focus();
+            if (open && this.editor.hidden) this.panel.querySelector<HTMLElement>(".close")?.focus();
+            else if (!open) this.trigger.focus();
         }
+    }
+
+    showEditor(view: DocumentFragment): void {
+        this.editor.replaceChildren(view);
+        this.editor.hidden = false;
+        this.setOpen(true);
+        this.editor.querySelector<HTMLElement>("[data-cancel-editor]")?.focus();
+    }
+
+    closeEditor(): void {
+        this.editor.hidden = true;
+        this.editor.replaceChildren();
+        this.setOpen(true, true);
+    }
+
+    flash(message: string): void {
+        clearTimeout(this.toastTimer);
+        this.toast.textContent = message;
+        this.toast.hidden = false;
+        this.toastTimer = setTimeout(() => { this.toast.hidden = true; }, 4000);
     }
 
     render(view: PlayerView, actions: Actions): void {
@@ -128,6 +162,13 @@ export class PlayerUi {
             body.append(status);
         }
 
+        if (view.rows.length || view.active) {
+            const legend = element(doc, "div", "track-legend");
+            legend.setAttribute("aria-label", "进度条标记");
+            legend.append(element(doc, "span", "candidate", "待确认"), element(doc, "span", "approved", "即将跳过"),
+                element(doc, "span", "skipped", "已跳过"));
+            body.append(legend);
+        }
         const notice = element(doc, "p", "status");
         notice.setAttribute("role", "status");
         const report = (text: string, error = false) => {
@@ -161,6 +202,10 @@ export class PlayerUi {
                 for (const comment of range.evidence) {
                     const item = element(doc, "li");
                     item.append(element(doc, "time", "", timeLabel(comment.time)), element(doc, "span", "", comment.text));
+                    item.addEventListener("contextmenu", event => {
+                        event.preventDefault();
+                        actions.teach(comment);
+                    });
                     list.append(item);
                 }
                 details.append(list);
@@ -240,7 +285,9 @@ export class PlayerUi {
         const manage = button(doc, "管理规则", "ghost");
         manage.onclick = actions.openRules;
         tools.append(manage);
-        body.append(tools, notice);
+        body.append(tools);
+        if (!view.loading) body.append(this.buildSearch(actions));
+        body.append(notice);
 
         const footer = element(doc, "footer", "actions");
         const full = button(doc, view.active ? "取消本次跳过" : "完整播放");
@@ -252,6 +299,7 @@ export class PlayerUi {
             apply.hidden = !rows.length;
             apply.disabled = !checked.length;
             const ranges = checked.map(row => row.inputs.read(view.duration)).filter(Boolean);
+            actions.preview(ranges);
             const elapsed = mergeIntervals(ranges).reduce((sum, range) => sum + range.end - range.start, 0);
             apply.textContent = elapsed >= 1 ? `按所选跳过（${timeLabel(elapsed)}）` : "按所选跳过";
         };
@@ -277,6 +325,38 @@ export class PlayerUi {
         };
         footer.append(apply);
         this.panel.replaceChildren(header, body, footer);
+    }
+
+    private buildSearch(actions: Actions): HTMLElement {
+        const doc = this.doc;
+        const area = element(doc, "details", "danmaku-search");
+        const field = element(doc, "label", "field", "搜索弹幕原文");
+        const query = element(doc, "input");
+        query.type = "search";
+        query.placeholder = "输入暗号，例如 电梯";
+        const list = element(doc, "ul");
+        const empty = element(doc, "p", "status");
+        field.append(query);
+        area.append(element(doc, "summary", "", "查找弹幕创建规则"), field, empty, list);
+        const refresh = () => {
+            if (!area.open) return;
+            const results = actions.search(query.value);
+            empty.textContent = results.length ? "" : "没有找到弹幕。试试其他关键词。";
+            list.replaceChildren(...results.map(comment => {
+                const row = element(doc, "li");
+                const teach = button(doc, "创建规则", "ghost");
+                teach.onclick = () => actions.teach(comment);
+                row.addEventListener("contextmenu", event => {
+                    event.preventDefault();
+                    actions.teach(comment);
+                });
+                row.append(element(doc, "time", "muted", timeLabel(comment.time)), element(doc, "span", "", comment.text), teach);
+                return row;
+            }));
+        };
+        query.addEventListener("input", refresh);
+        area.addEventListener("toggle", refresh);
+        return area;
     }
 
     showSkip(from: number, to: number, undo: () => void): void {
