@@ -41,44 +41,65 @@ function fromXml(source: string): Danmaku[] {
     });
 }
 
-export async function scanDanmaku(cid: string, duration: number, signal: AbortSignal): Promise<{
+export interface DanmakuScan {
     items: Danmaku[];
-    coverage: "complete" | "partial" | "unavailable";
-}> {
-    const total = Math.ceil(duration / SEGMENT_SECONDS);
-    const items = new Map<string, Danmaku>();
-    function collect(batch: Danmaku[]) {
-        for (const item of batch) items.set(item.id ? "id:" + item.id : `${item.time}:${item.text}`, item);
+    segments: number[];
+    usedXml: boolean;
+}
+
+export function mergeDanmaku(items: Iterable<Danmaku>): Danmaku[] {
+    const ids = new Set<string>();
+    const byContent = new Map<string, Danmaku>();
+    for (const item of items) {
+        if (item.id && ids.has(item.id)) continue;
+        if (item.id) ids.add(item.id);
+        const key = `${Math.round(item.time * 1000)}:${item.text}`;
+        const existing = byContent.get(key);
+        if (!existing || item.id && !existing.id) byContent.set(key, item);
+    }
+    return [...byContent.values()];
+}
+
+export async function scanDanmaku(cid: string, duration: number, signal: AbortSignal, supplement = false): Promise<DanmakuScan> {
+    const indices = Array.from({ length: Math.ceil(duration / SEGMENT_SECONDS) }, (_, index) => index + 1);
+    const segments = new Map<number, Danmaku[]>();
+
+    const fetchSegments = async (queue: number[]) => {
+        let next = 0;
+        let consecutiveFailures = 0;
+        const work = async () => {
+            while (!signal.aborted && next < queue.length && consecutiveFailures < 4) {
+                const index = queue[next++];
+                try {
+                    const batch = await sendExtensionRequest<Danmaku[]>({ message: "danmaku/segment", cid, index });
+                    if (signal.aborted) return;
+                    segments.set(index, batch);
+                    consecutiveFailures = 0;
+                } catch {
+                    consecutiveFailures++;
+                }
+            }
+        };
+        await Promise.all(Array.from({ length: Math.min(4, queue.length) }, work));
+    };
+    await fetchSegments(indices);
+    // Try missed ranges once more after a partial response.
+    if (segments.size > 0 && segments.size < indices.length) {
+        await fetchSegments(indices.filter(index => !segments.has(index)));
     }
 
-    let next = 1;
-    let succeeded = 0;
-    let consecutiveFailures = 0;
-    // A failed range does not hide later comments. Fall back on a sustained outage.
-    const work = async () => {
-        while (!signal.aborted && next <= total && consecutiveFailures < 4) {
-            const index = next++;
-            try {
-                const batch = await sendExtensionRequest<Danmaku[]>({ message: "danmaku/segment", cid, index });
-                if (!signal.aborted) collect(batch);
-                succeeded++;
-                consecutiveFailures = 0;
-            } catch {
-                consecutiveFailures++;
-            }
-        }
-    };
-    await Promise.all(Array.from({ length: Math.min(4, total) }, work));
-
-    if (!signal.aborted && succeeded === total) return { items: [...items.values()], coverage: "complete" };
-    if (!signal.aborted) {
+    const items = [...segments.values()].flat();
+    let usedXml = false;
+    if (!signal.aborted && (supplement || segments.size < indices.length || !items.length)) {
         try {
             const xml = await sendExtensionRequest<string>({ message: "danmaku/xml", cid });
-            if (!signal.aborted) collect(fromXml(xml));
-            return { items: [...items.values()], coverage: "partial" };
+            if (!signal.aborted) {
+                for (const item of fromXml(xml)) items.push(item);
+                usedXml = true;
+            }
         } catch {
             // Successful ranges remain usable if the fallback also fails.
         }
     }
-    return { items: [...items.values()], coverage: succeeded ? "partial" : "unavailable" };
+    return { items: mergeDanmaku(items), segments: [...segments.keys()], usedXml };
 }

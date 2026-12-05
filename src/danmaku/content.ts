@@ -1,8 +1,9 @@
 import { getPlayerSurfaces, observePlayerSurfaces } from "../player/PlayerSurface";
-import { getPropertyFromWindow } from "../utils/injectedScriptMessageUtils";
-import { sendExtensionRequest, scanDanmaku, SEGMENT_SECONDS, validCid, validVideoId, VideoInfo } from "./api";
+import { getPropertyFromWindow, sourceId } from "../utils/injectedScriptMessageUtils";
+import { mergeDanmaku, sendExtensionRequest, scanDanmaku, SEGMENT_SECONDS, validCid, validVideoId, VideoInfo } from "./api";
 import { Danmaku, detectSuggestions, Interval, mergeIntervals, normalize, sameLanding, validInterval } from "./detect";
-import { pickNativeDanmaku } from "./nativeDanmaku";
+import { pickNativeDanmaku, readDanmakuRows } from "./nativeDanmaku";
+import { maxNativeItems, nativeSegmentMessage, NativeSegment } from "./nativeSegments";
 import { PlayerDecorations, TrackMark } from "./playerDecorations";
 import { PlayerTab, PlayerUi, ReviewRow } from "./playerUi";
 import { RuleDraft, ruleEditor } from "./ruleEditor";
@@ -59,21 +60,29 @@ function playerDomIsReady(video: HTMLVideoElement): boolean {
     return video.ownerDocument.readyState !== "loading" && !video.closest("[data-server-rendered]");
 }
 
+const rowKey = (item: Danmaku) => `${item.id ?? ""}:${item.time}:${item.text}`;
+
 class PlaybackSession {
     private readonly abort = new AbortController();
     private readonly decoration = new PlayerDecorations();
     private readonly skipped = new Set<Interval>();
     private readonly undoneAutomatic: Interval[] = [];
     private readonly taught = new Map<string, Danmaku>();
+    private readonly native = new Map<number, { items: Danmaku[]; whole: boolean }>();
+    private readonly segments = new Set<number>();
     private video: HTMLVideoElement | null = null;
     private ui: PlayerUi | null = null;
     private rules?: LibraryState;
     private info?: VideoInfo;
     private pending = true;
+    private rescanning = false;
     private items: Danmaku[] = [];
+    private indexedItems?: Danmaku[];
     private rows: ReviewRow[] = [];
     private legacy: Interval[] = [];
-    private coverage: Awaited<ReturnType<typeof scanDanmaku>>["coverage"] = "unavailable";
+    private usedXml = false;
+    private nativeUpdate?: ReturnType<typeof setTimeout>;
+    private renderedCoverage?: PlaybackSession["scanCoverage"];
     private approved: Interval[] = [];
     private preview: Interval[];
     private seekPreviewTime?: number;
@@ -96,7 +105,7 @@ class PlaybackSession {
         readonly route: Route,
         private readonly previousVideo: HTMLVideoElement | null,
         private readonly previousSrc: string | undefined,
-        private readonly retry: () => void,
+        private readonly previousRows: WeakMap<Element, string>,
         private readonly preferred?: Manifest,
         started = false,
     ) {
@@ -122,16 +131,9 @@ class PlaybackSession {
             if (this.resumeRequested && !this.rules.autoApprove && this.ui?.isAvailable) this.ui.setOpen(true);
             this.info = await this.resolveVideo();
             if (this.abort.signal.aborted) return;
-            if (this.info.duration > SEGMENT_SECONDS * 2048) throw new Error("Video exceeds supported length");
             this.render();
-            const [result, legacy] = await Promise.all([
-                scanDanmaku(this.info.cid, Math.max(this.info.duration, this.duration()), this.abort.signal),
-                readLegacyIntervals(this.route.videoId, this.info.cid).catch(() => []),
-            ]);
+            await this.loadDanmaku(false);
             if (this.abort.signal.aborted) return;
-            this.items = result.items;
-            this.coverage = result.coverage;
-            this.legacy = legacy;
         } catch {
             if (this.abort.signal.aborted) return;
         }
@@ -145,6 +147,79 @@ class PlaybackSession {
             return;
         }
         this.render();
+    }
+
+    private get totalSegments(): number {
+        return this.info ? Math.min(2048, Math.ceil(Math.max(this.info.duration, this.duration()) / SEGMENT_SECONDS)) : 0;
+    }
+
+    private async loadDanmaku(supplement: boolean): Promise<void> {
+        const { cid } = this.info;
+        if (this.info.duration > SEGMENT_SECONDS * 2048) throw new Error("Video exceeds supported length");
+        const [result, legacy, native] = await Promise.all([
+            scanDanmaku(cid, this.totalSegments * SEGMENT_SECONDS, this.abort.signal, supplement),
+            readLegacyIntervals(this.route.videoId, cid).catch(() => []),
+            getPropertyFromWindow<NativeSegment[]>({
+                sendType: "getNativeDanmakuSegments", responseType: "returnNativeDanmakuSegments",
+            }, cid, 250),
+        ]);
+        if (this.abort.signal.aborted) return;
+        this.items = mergeDanmaku([...this.items, ...result.items]);
+        result.segments.forEach(index => this.segments.add(index));
+        this.usedXml ||= result.usedXml;
+        this.legacy = legacy;
+        if (Array.isArray(native)) native.slice(0, 32).forEach(batch => this.receiveNative(batch));
+        this.indexedItems = undefined;
+    }
+
+    private async rescan(): Promise<void> {
+        if (this.pending || this.rescanning || this.ended) return;
+        const hadInfo = Boolean(this.info);
+        this.rescanning = true;
+        this.ui?.updateSearch(this.searchStatus, true);
+        try {
+            this.info = this.info ?? await this.resolveVideo();
+            if (!this.abort.signal.aborted) await this.loadDanmaku(true);
+        } catch {
+            // Keep the current search results and playback selections.
+        } finally {
+            this.rescanning = false;
+        }
+        if (!this.abort.signal.aborted) this.updateSuggestions(!hadInfo);
+    }
+
+    receiveNative(batch: NativeSegment): void {
+        if (this.abort.signal.aborted || !batch || batch.cid !== this.cid || !Number.isInteger(batch.index) ||
+            batch.index < 1 || batch.index > this.totalSegments || !Array.isArray(batch.items) ||
+            batch.items.length > maxNativeItems) return;
+        const items = batch.items.filter(item => item && typeof item.text === "string" && item.text.length > 0 &&
+            item.text.length <= 220 && Number.isFinite(item.time) && item.time >= 0 &&
+            item.time <= this.totalSegments * SEGMENT_SECONDS && (item.id == null || typeof item.id === "string"));
+        if (!items.length) return;
+        const previous = this.native.get(batch.index);
+        this.native.set(batch.index, {
+            whole: batch.whole === true || previous?.whole === true,
+            items: mergeDanmaku([...(previous?.items ?? []), ...items]).slice(0, maxNativeItems),
+        });
+        this.indexedItems = undefined;
+        if (this.pending || this.rescanning || this.nativeUpdate) return;
+        this.nativeUpdate = setTimeout(() => {
+            this.nativeUpdate = undefined;
+            if (!this.abort.signal.aborted && !this.rescanning) this.updateSuggestions(false);
+        }, 120);
+    }
+
+    private updateSuggestions(forceRender = true): void {
+        const before = JSON.stringify(this.rows);
+        const preview = this.preview;
+        this.rebuildRows();
+        const changed = before !== JSON.stringify(this.rows);
+        if (!changed) this.preview = preview;
+        if (changed && this.automaticDecision) this.updateAutomaticApproval();
+        if (this.tryAutomatic()) return;
+        if (forceRender || changed || this.renderedCoverage !== this.scanCoverage) this.render();
+        else this.ui?.updateSearch(this.searchStatus, false);
+        this.offerReview();
     }
 
     private async resolveVideo(): Promise<VideoInfo> {
@@ -318,7 +393,29 @@ class PlaybackSession {
     }
 
     private searchableItems(): Danmaku[] {
-        return this.taught.size ? [...this.items, ...this.taught.values()] : this.items;
+        return this.indexedItems ??= mergeDanmaku([
+            ...this.items, ...[...this.native.values()].flatMap(batch => batch.items), ...this.taught.values(),
+        ]);
+    }
+
+    private get readSegments(): number {
+        const read = new Set(this.segments);
+        for (const [index, segment] of this.native) {
+            if (segment.whole) read.add(index);
+        }
+        return read.size;
+    }
+
+    private get scanCoverage(): "complete" | "partial" | "unavailable" {
+        const read = this.readSegments;
+        if (read && read >= this.totalSegments) return "complete";
+        return read || this.usedXml || this.native.size ? "partial" : "unavailable";
+    }
+
+    private get searchStatus(): string {
+        if (this.rescanning) return "正在补扫弹幕…";
+        if (!this.totalSegments) return "暂时无法定位当前分 P，可重试。";
+        return `已读取 ${this.readSegments}/${this.totalSegments} 个分段${this.usedXml ? "，已检查备用列表" : ""}。`;
     }
 
     private rebuildRows(): void {
@@ -411,11 +508,12 @@ class PlaybackSession {
 
     private render(): void {
         const limit = this.duration();
+        this.renderedCoverage = this.scanCoverage;
         const description = this.pending
             ? "正在扫描当前分 P 的弹幕。"
             : !this.info ? "暂时无法定位当前分 P，可以重新扫描。"
-            : this.coverage === "partial" ? "仅获取到部分弹幕，建议可能有遗漏。"
-            : this.coverage === "unavailable" ? "暂时无法读取弹幕，可以手动标记区间。"
+            : this.renderedCoverage === "partial" ? "仅获取到部分弹幕，建议可能有遗漏。"
+            : this.renderedCoverage === "unavailable" ? "分段弹幕暂时无法读取，可补扫或手动标记区间。"
             : this.rows.length ? this.automaticDecision && this.approved.length ? "已自动采用建议区间，可取消本次跳过。"
                 : "请核对弹幕依据与区间。确认后，播放器会在所选区间自动跳过。"
             : "没有发现足够的空降线索。";
@@ -428,6 +526,8 @@ class PlaybackSession {
             status: description,
             active: this.approved.length > 0,
             rows: this.rows.filter(row => validInterval(row.start, row.end, limit)),
+            searchStatus: this.searchStatus,
+            rescanning: this.rescanning,
         }, {
             apply: intervals => {
                 if (this.mediaReady && !this.verifying) this.approve(intervals, true);
@@ -451,21 +551,21 @@ class PlaybackSession {
             },
             teach: item => this.showRuleEditor(item),
             search: query => this.search(query),
-            retry: !this.pending && this.coverage !== "complete" ? this.retry : undefined,
+            retry: () => void this.rescan(),
         });
         this.syncDecorations();
     }
 
-    private search(query: string): Danmaku[] {
+    private search(query: string): { items: Danmaku[]; count: number; matches: number } {
         const text = normalize(query).slice(0, 100);
         const near = this.video?.currentTime ?? 0;
-        const found: Danmaku[] = [];
-        for (const item of this.searchableItems()) {
-            if (text ? !normalize(item.text).includes(text) : Math.abs(item.time - near) > 25) continue;
-            found.push(item);
-            if (found.length === 20) break;
-        }
-        return found.sort((a, b) => a.time - b.time);
+        const rows = this.video && this.mediaReady && !this.verifying ? readDanmakuRows(this.video.ownerDocument)
+            .filter(({ row, item }) => this.previousRows.get(row) !== rowKey(item) && item.time >= 0 && item.time <= this.duration())
+            .map(({ item }) => item) : [];
+        const source = rows.length ? mergeDanmaku([...this.searchableItems(), ...rows]) : this.searchableItems();
+        const found = source.filter(item => text ? normalize(item.text).includes(text) : Math.abs(item.time - near) <= 25);
+        found.sort((a, b) => a.time - b.time);
+        return { items: found.slice(0, 20), count: source.length, matches: found.length };
     }
 
     onDanmakuContext(event: MouseEvent): boolean {
@@ -509,8 +609,9 @@ class PlaybackSession {
         await saveDanmakuExample(draft.template, saved);
         if (!isCurrentPart()) return;
         const key = normalize(item.text);
-        if (!this.items.some(comment => normalize(comment.text) === key && Math.abs(comment.time - item.time) <= 1)) {
+        if (!this.searchableItems().some(comment => normalize(comment.text) === key && Math.abs(comment.time - item.time) <= 1)) {
             this.taught.set(`${item.time}:${key}`, item);
+            this.indexedItems = undefined;
         }
         const latest = await readRules().catch(() => undefined);
         if (!isCurrentPart()) return;
@@ -641,6 +742,7 @@ class PlaybackSession {
         this.ended = true;
         this.abort.abort();
         clearTimeout(this.holding);
+        clearTimeout(this.nativeUpdate);
         this.detach();
     }
 }
@@ -664,8 +766,12 @@ let lastMediaSrc: string | undefined;
 
 function createSession(route: Route, previous: HTMLVideoElement | null, manifest?: Manifest, ongoing = false, reopen?: PlayerTab) {
     const previousSrc = previous ? lastMediaSrc : undefined;
+    const changedPart = session && (session.route.key !== route.key || manifest?.cid && manifest.cid !== session.cid);
+    const oldDocument = changedPart ? bound?.ownerDocument : undefined;
+    const previousRows = new WeakMap<Element, string>(oldDocument
+        ? readDanmakuRows(oldDocument).map(({ row, item }) => [row, rowKey(item)]) : []);
     session?.destroy();
-    session = new PlaybackSession(route, previous, previousSrc, () => createSession(route, null, undefined, true), manifest, ongoing);
+    session = new PlaybackSession(route, previous, previousSrc, previousRows, manifest, ongoing);
     nextManifestCheck = 0;
     if (bound) session.attach(bound);
     if (reopen) void session.open(reopen);
@@ -741,6 +847,10 @@ observePlayerSurfaces(surface => {
 document.addEventListener("DOMContentLoaded", refresh, { once: true });
 document.addEventListener("fullscreenchange", refresh);
 window.addEventListener("popstate", refresh);
+window.addEventListener("message", event => {
+    if (event.source !== window || event.data?.source !== sourceId || event.data.type !== nativeSegmentMessage) return;
+    if (getRoute()?.key === session?.route.key) session?.receiveNative(event.data.data);
+});
 const navigation = (window as Window & { navigation?: EventTarget }).navigation;
 navigation?.addEventListener("currententrychange", refresh);
 setInterval(() => {

@@ -7,6 +7,27 @@ const listRow = ".dm-info-row, .danmaku-info-row, .bpx-player-dm-list-row, .danm
 const listText = ".dm-info-dm, .dm-info-content, .danmaku-info-danmaku, .bpx-player-dm-list-content, [data-danmaku-text]";
 const listTime = ".dm-info-time, .danmaku-info-time, .bpx-player-dm-list-time, time, [data-danmaku-time]";
 
+function readRow(row: Element): { text: string; time: number | null; id?: string } | null {
+    const node = row.querySelector(listText);
+    const text = (node?.getAttribute("data-danmaku-text") || node?.getAttribute("title") || node?.textContent)?.trim();
+    if (!text || text.length > 220) return null;
+    const clock = row.querySelector(listTime);
+    const value = clock?.getAttribute("data-danmaku-time") ?? clock?.textContent?.trim();
+    const time = typeof value === "string" && /^\d+(?::\d{2}){0,2}(?:\.\d+)?$/.test(value)
+        ? getFormattedTimeToSeconds(value) : null;
+    return { text, time, id: row.getAttribute("data-dmid") || undefined };
+}
+
+export function readDanmakuRows(doc: Document): { row: Element; item: Danmaku }[] {
+    const entries: { row: Element; item: Danmaku }[] = [];
+    for (const row of doc.querySelectorAll(listRow)) {
+        if (!row.closest("#danmukuBox, .danmaku-list, .bpx-player-dm-wrap")) continue;
+        const item = readRow(row);
+        if (item?.time != null && Number.isFinite(item.time)) entries.push({ row, item: { ...item, time: item.time } });
+    }
+    return entries;
+}
+
 function hit(event: MouseEvent, node: Element): boolean {
     const { x, y, width, height } = node.getBoundingClientRect();
     return width > 0 && height > 0 &&
@@ -32,17 +53,12 @@ export function pickNativeDanmaku(event: MouseEvent, video: HTMLVideoElement, it
     if (!target || target.closest("[data-danmaku-air], .danmaku-air-trigger")) return null;
 
     const row = target.closest(listRow);
-    const textNode = row?.querySelector(listText);
-    if (textNode) {
-        const text = (textNode.getAttribute("data-danmaku-text") || textNode.getAttribute("title") || textNode.textContent)?.trim();
-        if (!text || text.length > 220) return null;
-        const timeNode = row.querySelector(listTime);
-        const clock = timeNode?.getAttribute("data-danmaku-time") ?? timeNode?.textContent?.trim();
-        const time = typeof clock === "string" && /^\d+(?::\d{2}){0,2}(?:\.\d+)?$/.test(clock)
-            ? getFormattedTimeToSeconds(clock) : null;
-        const id = row.getAttribute("data-dmid");
+    if (row) {
+        const comment = readRow(row);
+        if (!comment) return null;
+        const { text, time, id } = comment;
         const byId = id && items.find(item => item.id === id);
-        return byId || (time !== null ? { time, text } :
+        return byId || (time !== null ? { time, text, id } :
             getMatch(items, text, video.currentTime, Infinity) ?? { time: video.currentTime, text });
     }
 

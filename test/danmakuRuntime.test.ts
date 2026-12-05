@@ -40,7 +40,8 @@ function waitFor(predicate: () => boolean, label = "condition"): Promise<void> {
     });
 }
 
-function startFixture(useXml = false, initialStorage: Record<string, unknown> = {}, serverRendered = false) {
+function startFixture(useXml = false, initialStorage: Record<string, unknown> = {}, serverRendered = false,
+    missingOnce?: string, earlyNative: [number, string][] = []) {
     const markup = serverRendered ? `<div id="app" data-server-rendered="true">${fixture}</div>` : fixture;
     const dom = new JSDOM(markup, { url: videoUrl, runScripts: "outside-only" });
     const win = dom.window;
@@ -51,6 +52,7 @@ function startFixture(useXml = false, initialStorage: Record<string, unknown> = 
     let openedSettings = 0;
     const otherParts = new Map<string, [number, string][]>();
     const requested: string[] = [];
+    const recoveredSegments = new Map<string, [number, string][]>();
     const storageChanges = new Set<(changes: Record<string, { newValue: unknown }>, area: string) => void>();
     const messageListeners = new Set<(request, sender, reply) => boolean>();
     const chrome = {
@@ -101,16 +103,21 @@ function startFixture(useXml = false, initialStorage: Record<string, unknown> = 
         const index = parsed.searchParams.get("segment_index");
         requested.push(`${cid}:${index ?? "xml"}`);
         if (parsed.pathname === "/x/v1/dm/list.so") {
-            const xml = '<i><d p="154,1,25,0,0,0,x,1">448号航班</d><d p="155,1,25,0,0,0,y,2">449国道</d></i>';
+            const xml = cid === "111"
+                ? '<i><d p="154,1,25,0,0,0,x,1">448号航班</d><d p="155,1,25,0,0,0,y,2">449国道</d></i>'
+                : "<i/>";
             return new Response(xml);
         }
-        if (useXml) return new Response(null, { status: 502 });
+        if (useXml || missingOnce === `${cid}:${index}` && requested.filter(key => key === missingOnce).length === 1) {
+            return new Response(null, { status: 502 });
+        }
+        const added = recoveredSegments.get(`${cid}:${index}`) ?? [];
         const entries: [number, string][] = cid !== "111" ? (index === "1" ? otherParts.get(cid) ?? [] : []) :
             index === "1" ?
             [[100000, "空降7:20"], [101000, "跳过7:20"], [154000, "449国道施工完毕通车"],
                 [154000, "4点47"], [158000, "448号航班即将起飞！"], [195000, "坐地铁 612"], ...(otherParts.get("111") ?? [])] :
             index === "3" ? [[735000, "广告 12:10–12:40"]] : [];
-        return new Response(Uint8Array.from(protobuf(entries)).buffer);
+        return new Response(Uint8Array.from(protobuf([...entries, ...added])).buffer);
     };
 
     runInNewContext(readFileSync(extensionDir + "/js/background.js", "utf8"), {
@@ -161,7 +168,31 @@ function startFixture(useXml = false, initialStorage: Record<string, unknown> = 
     win.postMessage = data => {
         queueMicrotask(() => win.dispatchEvent(new win.MessageEvent("message", { data, source: win })));
     };
+    win.TextDecoder = TextDecoder;
+    let nativeEntries = earlyNative;
+    const nativeFetch = () => Promise.resolve(new Response(Uint8Array.from(protobuf(nativeEntries)).buffer));
+    win.fetch = nativeFetch;
+    const nativeUrl = (cid: number, index: number) =>
+        `https://api.bilibili.com/x/v2/dm/wbi/web/seg.so?type=1&oid=${cid}&segment_index=${index}`;
+    type NativeXhr = XMLHttpRequest & { finish: (address: string, body: ArrayBuffer) => void };
+    win.XMLHttpRequest = class extends win.EventTarget {
+        status = 0;
+        responseURL = "";
+        responseType = "";
+        response: ArrayBuffer;
+        open() {}
+        finish(address: string, body: ArrayBuffer) {
+            this.status = 200;
+            this.responseURL = address;
+            this.response = body;
+            this.dispatchEvent(new win.Event("load"));
+        }
+    };
     win.eval(readFileSync(extensionDir + "/js/document.js", "utf8"));
+    for (const entry of earlyNative) {
+        nativeEntries = [entry];
+        void win.fetch(nativeUrl(111, 2) + "&pull_mode=1");
+    }
     win.eval(readFileSync(extensionDir + "/js/content.js", "utf8"));
     const shadow = () => win.document.querySelector("[data-danmaku-air]")?.shadowRoot as ShadowRoot | undefined;
     const choose = (label: string | RegExp) => {
@@ -173,7 +204,28 @@ function startFixture(useXml = false, initialStorage: Record<string, unknown> = 
         target.click();
     };
     const marks = (state: string) => win.document.querySelectorAll(`.danmaku-air-track [data-state="${state}"]`);
-    return { win, video, requested, saved, shadow, choose, chrome, marks, otherParts, settingsOpened: () => openedSettings,
+    function search(text: string) {
+        const area = shadow()?.querySelector<HTMLDetailsElement>(".danmaku-search");
+        if (!area) throw new Error("Missing danmaku search");
+        const input = area.querySelector("input");
+        area.open = true;
+        input.value = text;
+        input.dispatchEvent(new win.Event("input", { bubbles: true }));
+        return { area, input, results: () => [...area.querySelectorAll("li")].map(row => row.textContent) };
+    }
+    return { win, video, requested, saved, shadow, choose, chrome, marks, otherParts, search, recoveredSegments,
+        settingsOpened: () => openedSettings,
+        nativeFetch(cid: number, index: number, entries: [number, string][]) {
+            nativeEntries = entries;
+            return win.fetch(nativeUrl(cid, index));
+        },
+        nativeXhr(cid: number, index: number, entries: [number, string][]) {
+            const address = nativeUrl(cid, index);
+            const xhr = new win.XMLHttpRequest() as NativeXhr;
+            xhr.open("GET", address);
+            xhr.responseType = "arraybuffer";
+            xhr.finish(address, Uint8Array.from(protobuf(entries)).buffer);
+        },
         setPlayerPart(p: number, cid: number) { playerPart = { p, cid }; },
         advancePlayback(to: number) { time = to; video.dispatchEvent(new win.Event("timeupdate")); },
         placeSidebarBelow() { sideBySide = false; win.dispatchEvent(new win.Event("popstate")); },
@@ -181,6 +233,76 @@ function startFixture(useXml = false, initialStorage: Record<string, unknown> = 
 }
 
 describe("Packaged extension and playback flow", () => {
+    test("merges early and late native segment responses into search and detection for the active CID", async () => {
+        const env = startFixture(false, {}, false, undefined, [[410000, "播放器先收到的暗号"], [411000, "先收到的另一条"]]);
+        try {
+            await waitFor(() => Boolean(env.shadow()?.textContent.includes("2:34 → 4:48")));
+            expect(env.search("先收到").results()).toEqual(["6:50播放器先收到的暗号创建规则", "6:51先收到的另一条创建规则"]);
+            const { input, results } = env.search("9:10");
+            expect(results()).toEqual([]);
+            await env.nativeFetch(222, 2, [[415000, "广告 7:00–9:10"]]);
+            const response = await env.nativeFetch(111, 2, [[420000, "广告 7:00–9:10"]]);
+            expect((await response.arrayBuffer()).byteLength).toBeGreaterThan(0);
+            env.nativeXhr(111, 2, [[431000, "XHR 弹幕 9:10"]]);
+            await waitFor(() => results().length === 2 && env.shadow()?.textContent.includes("7:00 → 9:10"),
+                "updates both active search and suggestions from native requests");
+            expect(input.value).toBe("9:10");
+            expect(results()).toEqual(["7:00广告 7:00–9:10创建规则", "7:11XHR 弹幕 9:10创建规则"]);
+            expect(env.shadow()?.textContent).toContain("7:00 → 9:10");
+        } finally {
+            env.win.close();
+        }
+    });
+
+    test("finds the full native list text and refreshes rendered results without carrying rows into a new part", async () => {
+        const env = startFixture();
+        try {
+            await waitFor(() => Boolean(env.shadow()?.textContent.includes("2:34 → 4:48")));
+            expect(env.search("片场见").results()).toEqual(["9:10片场见创建规则"]);
+            const { results } = env.search("后来出现");
+            const row = env.win.document.querySelector(".danmaku-info-row");
+            const text = row.querySelector(".danmaku-info-danmaku");
+            text.title = "后来出现";
+            await waitFor(() => results().length === 1, "newly mounted comments in open search");
+            expect(results()).toEqual(["9:10后来出现创建规则"]);
+            env.win.history.pushState({}, "", "?p=2");
+            env.setPlayerPart(2, 222);
+            env.win.dispatchEvent(new env.win.Event("popstate"));
+            env.video.dispatchEvent(new env.win.Event("loadedmetadata"));
+            env.chrome.runtime.sendMessage({ message: "danmaku/open", tab: "review" }, () => undefined);
+            await waitFor(() => env.requested.includes("222:3") && Boolean(env.shadow()?.querySelector(".danmaku-search")));
+            expect(env.search("后来出现").results()).toEqual([]);
+            text.title = "后来出现的新分 P 弹幕";
+            expect(env.search("后来出现").results()).toEqual(["9:10后来出现的新分 P 弹幕创建规则"]);
+        } finally {
+            env.win.close();
+        }
+    });
+
+    test("retries a missed segment and preserves the search and playback decision during a manual rescan", async () => {
+        const env = startFixture(false, {}, false, "111:2");
+        try {
+            await waitFor(() => Boolean(env.shadow()?.textContent.includes("2:34 → 4:48")));
+            expect(env.requested.filter(key => key === "111:2")).toHaveLength(2);
+            expect(env.requested).not.toContain("111:xml");
+            expect(env.shadow()?.textContent).toContain("已读取 3/3 个分段");
+            env.choose("完整播放");
+            env.choose("弹幕空降");
+            const { input, results } = env.search("补扫后恢复");
+            expect(results()).toEqual([]);
+            env.recoveredSegments.set("111:2", [[450000, "补扫后恢复"]]);
+            env.choose("补扫弹幕");
+            await waitFor(() => results().length === 1);
+            expect(env.requested).toContain("111:xml");
+            expect(input.value).toBe("补扫后恢复");
+            expect(results()).toEqual(["7:30补扫后恢复创建规则"]);
+            expect(env.video.paused).toBe(false);
+            expect(env.marks("approved")).toHaveLength(0);
+        } finally {
+            env.win.close();
+        }
+    });
+
     test("leaves the server-rendered app intact until the site takes over its DOM", async () => {
         const env = startFixture(false, {}, true);
         try {

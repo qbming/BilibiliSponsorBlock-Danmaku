@@ -26,6 +26,8 @@ export interface PlayerView {
     currentTime: number;
     active: boolean;
     rows: ReviewRow[];
+    searchStatus: string;
+    rescanning: boolean;
 }
 
 interface Actions {
@@ -35,8 +37,8 @@ interface Actions {
     store: (interval: Interval, id?: string) => Promise<string>;
     preview: (intervals: Interval[]) => void;
     teach: (item: Danmaku) => void;
-    search: (query: string) => Danmaku[];
-    retry?: () => void;
+    search: (query: string) => { items: Danmaku[]; count: number; matches: number };
+    retry: () => void;
 }
 
 const rowLabels: Record<ReviewRow["kind"], string> = {
@@ -59,6 +61,8 @@ export class PlayerUi {
     private cleanupSettings?: () => void;
     private cleanupTitleToast?: () => void;
     private toastTimer?: ReturnType<typeof setTimeout>;
+    private searchBox?: ReturnType<PlayerUi["buildSearch"]>;
+    private searchActions?: Pick<Actions, "search" | "teach" | "retry">;
     private dock?: PlayerDock;
     private selected: PlayerTab = "review";
     private enabled = true;
@@ -160,6 +164,7 @@ export class PlayerUi {
     destroy(): void {
         this.dock = undefined;
         this.clearToast();
+        this.searchBox?.observe(false);
         this.cleanupSettings?.();
         this.trigger.remove();
         this.host.remove();
@@ -197,6 +202,7 @@ export class PlayerUi {
         this.settingsTab.setAttribute("aria-pressed", String(this.selected === "settings"));
         this.trigger.setAttribute("aria-expanded", String(open));
         this.placeUi();
+        this.searchBox?.observe(this.showsReview);
         if (moveFocus) {
             if (!open) this.trigger.focus();
             else if (!this.isEditing) this.close.focus();
@@ -383,13 +389,14 @@ export class PlayerUi {
             };
             tools.append(create);
         }
-        if (actions.retry) {
-            const retry = button(doc, "重新扫描", "ghost");
-            retry.onclick = actions.retry;
-            tools.append(retry);
-        }
         body.append(tools);
-        if (!view.loading) body.append(this.buildSearch(actions));
+        let focusedSearch = false;
+        if (!view.loading) {
+            this.searchActions = actions;
+            this.searchBox ??= this.buildSearch();
+            focusedSearch = this.host.shadowRoot.activeElement === this.searchBox.query;
+            body.append(this.searchBox.area);
+        }
         body.append(notice);
 
         const footer = element(doc, "footer", "actions");
@@ -428,9 +435,18 @@ export class PlayerUi {
         };
         footer.append(apply);
         this.review.replaceChildren(header, body, footer);
+        this.updateSearch(view.searchStatus, view.rescanning);
+        if (focusedSearch) this.searchBox.query.focus();
     }
 
-    private buildSearch(actions: Actions): HTMLElement {
+    updateSearch(status: string, busy: boolean): void {
+        if (!this.searchBox) return;
+        this.searchBox.status.textContent = status;
+        this.searchBox.retry.disabled = busy;
+        this.searchBox.refresh();
+    }
+
+    private buildSearch() {
         const doc = this.doc;
         const area = element(doc, "details", "danmaku-search");
         const field = element(doc, "label", "field", "搜索弹幕原文");
@@ -439,27 +455,44 @@ export class PlayerUi {
         query.placeholder = "输入暗号，例如 电梯";
         const list = element(doc, "ul");
         const empty = element(doc, "p", "status");
+        const status = element(doc, "p", "muted");
+        status.setAttribute("role", "status");
+        const retry = button(doc, "补扫弹幕", "ghost");
+        retry.onclick = () => this.searchActions?.retry();
         field.append(query);
-        area.append(element(doc, "summary", "", "查找弹幕创建规则"), field, empty, list);
+        area.append(element(doc, "summary", "", "查找弹幕创建规则"), field, status, retry, empty, list);
         const refresh = () => {
-            if (!area.open) return;
-            const results = actions.search(query.value);
-            empty.textContent = results.length ? "" : "没有找到弹幕。试试其他关键词。";
-            list.replaceChildren(...results.map(comment => {
+            if (!area.open || !this.showsReview || !this.searchActions) return;
+            const { items, count, matches } = this.searchActions.search(query.value);
+            empty.textContent = !count ? "还没有可搜索的弹幕。可补扫，或打开 B 站弹幕列表。"
+                : !matches && query.value.trim() ? `已读取的 ${count} 条弹幕中没有匹配项。可补扫，或打开 B 站弹幕列表。`
+                : !matches ? `已读取 ${count} 条弹幕。输入关键词可搜索当前分 P。`
+                : matches > items.length ? `找到 ${matches} 条，显示前 ${items.length} 条。` : "";
+            list.replaceChildren(...items.map(comment => {
                 const row = element(doc, "li");
                 const teach = button(doc, "创建规则", "ghost");
-                teach.onclick = () => actions.teach(comment);
+                teach.onclick = () => this.searchActions.teach(comment);
                 row.addEventListener("contextmenu", event => {
                     event.preventDefault();
-                    actions.teach(comment);
+                    this.searchActions.teach(comment);
                 });
                 row.append(element(doc, "time", "muted", timeLabel(comment.time)), element(doc, "span", "", comment.text), teach);
                 return row;
             }));
         };
+        const observer = new doc.defaultView.MutationObserver(refresh);
+        const observe = (active: boolean) => {
+            observer.disconnect();
+            if (!active || !area.open) return;
+            for (const root of doc.querySelectorAll("#danmukuBox, .danmaku-list, .bpx-player-dm-wrap")) {
+                observer.observe(root, { subtree: true, childList: true, characterData: true,
+                    attributeFilter: ["title", "data-dmid", "data-danmaku-text", "data-danmaku-time"] });
+            }
+            refresh();
+        };
         query.addEventListener("input", refresh);
-        area.addEventListener("toggle", refresh);
-        return area;
+        area.addEventListener("toggle", () => observe(this.showsReview));
+        return { area, query, status, retry, refresh, observe };
     }
 
     showSkip(from: number, to: number, undo: () => void, automatic = false): void {
