@@ -3,6 +3,7 @@ import * as packagedRules from "./fixtures/danmaku-default-rules.json";
 import { detectSuggestions, learnFromDanmaku, mergeIntervals, teachKeyword } from "../src/danmaku/detect";
 import { decodeDanmaku } from "../src/danmaku/protobuf";
 import { exportDefaultRules, mergeRuleStorage, parseDefaultRules } from "../src/danmaku/storage";
+import { parseRuleImport, planRuleImport } from "../src/danmaku/ruleImport";
 
 describe("Packaged default rules", () => {
     test("reads repository defaults while retaining a browser's edits, deletions and playback preferences", () => {
@@ -16,7 +17,7 @@ describe("Packaged default rules", () => {
         };
         const base = parseDefaultRules(exported);
         expect(mergeRuleStorage(base, {})).toEqual({
-            enabled: true, autoApprove: false, rules: exported.rules, intervals: exported.intervals,
+            enabled: true, autoApprove: false, builtIn: packagedRules.builtIn, rules: exported.rules, intervals: exported.intervals,
         });
         const customized = mergeRuleStorage(base, {
             "danmakuHint:a": { ...exported.rules[0], keyword: "列车" },
@@ -27,6 +28,25 @@ describe("Packaged default rules", () => {
         expect(JSON.parse(exportDefaultRules(customized, true, true))).toEqual({
             version: 1, builtIn: packagedRules.builtIn, intervals: exported.intervals, rules: customized.rules,
         });
+    });
+
+    test("validates a full import before planning updates, and preserves groups omitted by older exports", () => {
+        const current = mergeRuleStorage(parseDefaultRules(packagedRules), {
+            "danmakuBuiltIn:navigation": ["定位"],
+            "danmakuBuiltIn:negations": [],
+        });
+        const rule = { id: "metro", keyword: "地铁", format: "compact", position: "before" };
+        const older = parseRuleImport(JSON.stringify({ version: 1, rules: [rule] }));
+        const plan = planRuleImport(older, current);
+        expect(plan.changes).toEqual({ builtIn: {}, rules: [rule], intervals: [] });
+        expect(current.builtIn.negations).toEqual([]);
+        const exported = parseRuleImport(exportDefaultRules(current, true, false));
+        expect(exported.builtIn.navigation).toEqual(["定位"]);
+        expect(exported.builtIn.negations).toEqual([]);
+        expect(planRuleImport(exported, current).details).toEqual([]);
+        expect(() => parseRuleImport(JSON.stringify({
+            version: 1, builtIn: { navigation: [] }, rules: [rule, { ...rule, format: "unknown" }],
+        }))).toThrow("暗号第 2 条");
     });
 
     test("takes the built-in trigger words from the same configuration file", () => {
@@ -48,6 +68,16 @@ describe("Packaged default rules", () => {
 });
 
 describe("B站弹幕空降", () => {
+    test("matches edited built-in words literally and ignores groups explicitly cleared", () => {
+        const rules = { ...packagedRules.builtIn, compactPrefixes: ["地铁+"] };
+        const other = { time: 136, text: "321号航班" };
+        expect(detectSuggestions([{ time: 135, text: "地铁+321" }, other], 360, [], rules))
+            .toEqual([expect.objectContaining({ start: 135, end: 201 })]);
+        expect(detectSuggestions([{ time: 135, text: "地铁地铁321" }, other], 360, [], rules)).toEqual([]);
+        expect(detectSuggestions([{ time: 135, text: "地铁+321" }, other], 360, [], { ...rules, compactPrefixes: [] }))
+            .toEqual([]);
+    });
+
     test("groups the screenshot's four forms of disguised landing hints", () => {
         const hints = [
             { time: 154, text: "449国道施工完毕通车" },

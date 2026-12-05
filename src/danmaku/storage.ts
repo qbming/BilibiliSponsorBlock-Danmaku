@@ -1,9 +1,11 @@
 import * as packagedDefaults from "../../public/danmaku/default-rules.json";
 import { validCid } from "./api";
-import { builtInRules, HintRule, HintTemplate, Interval, normalize, validInterval } from "./detect";
+import { BuiltInGroup, BuiltInRules, defaultBuiltInRules, isBuiltInGroup, normalize, parseWordList } from "./builtInRules";
+import { HintRule, HintTemplate, Interval, validInterval } from "./detect";
 
 const hintPrefix = "danmakuHint:";
 const intervalPrefix = "danmakuInterval:";
+const builtInPrefix = "danmakuBuiltIn:";
 const enabledKey = "danmakuEnabled";
 export const autoApproveKey = "danmakuAutoApprove";
 
@@ -13,11 +15,15 @@ export interface LocalInterval extends Interval {
     title: string;
 }
 
-export interface LibraryState {
-    enabled: boolean;
-    autoApprove: boolean;
+export interface RulePack {
+    builtIn: BuiltInRules;
     rules: HintRule[];
     intervals: LocalInterval[];
+}
+
+export interface LibraryState extends RulePack {
+    enabled: boolean;
+    autoApprove: boolean;
 }
 
 function getStorage(): Promise<Record<string, unknown>> {
@@ -59,7 +65,7 @@ export function isHintRule(value: unknown): value is HintRule {
             ["before", "after"].includes(rule.position))));
 }
 
-function isLocalInterval(value: unknown): value is LocalInterval {
+export function isLocalInterval(value: unknown): value is LocalInterval {
     const rule = value as LocalInterval;
     return Boolean(rule && typeof rule.id === "string" && typeof rule.title === "string" && validCid(rule.cid) &&
         validInterval(rule.start, rule.end, Infinity));
@@ -91,7 +97,13 @@ export function isPackagedHintRule(id: string): boolean {
 export function mergeRuleStorage(base: DefaultRules, stored: Record<string, unknown>): LibraryState {
     const rules = new Map(base.rules.map(rule => [rule.id, rule]));
     const intervals = new Map(base.intervals.map(interval => [interval.id, interval]));
+    const builtIn = { ...defaultBuiltInRules };
     for (const [key, value] of Object.entries(stored)) {
+        if (key.startsWith(builtInPrefix)) {
+            const group = key.slice(builtInPrefix.length);
+            const words = parseWordList(value);
+            if (isBuiltInGroup(group) && words) builtIn[group] = words;
+        }
         if (key.startsWith(hintPrefix)) {
             const id = key.slice(hintPrefix.length);
             if (value === false) rules.delete(id);
@@ -106,6 +118,7 @@ export function mergeRuleStorage(base: DefaultRules, stored: Record<string, unkn
     return {
         enabled: stored[enabledKey] !== false,
         autoApprove: stored[autoApproveKey] === true,
+        builtIn,
         rules: [...rules.values()],
         intervals: [...intervals.values()],
     };
@@ -121,7 +134,23 @@ export function exportDefaultRules(state: LibraryState, includeRules: boolean, i
     })) : [];
     const intervals = includeIntervals ? state.intervals.map(({ id, cid, title, start, end }) =>
         ({ id, cid, title, start, end })) : [];
-    return JSON.stringify({ version: 1, builtIn: builtInRules, rules, intervals }, null, 4) + "\n";
+    return JSON.stringify({ version: 1, builtIn: state.builtIn, rules, intervals }, null, 4) + "\n";
+}
+
+export function saveBuiltInGroup(group: BuiltInGroup, words: string[]): Promise<void> {
+    return setStorage({ [builtInPrefix + group]: words });
+}
+
+export function restoreBuiltInGroup(group: BuiltInGroup): Promise<void> {
+    return remove(builtInPrefix + group);
+}
+
+export function saveImportedRules(pack: RulePack): Promise<void> {
+    const entries: Record<string, unknown> = {};
+    for (const [group, words] of Object.entries(pack.builtIn)) entries[builtInPrefix + group] = words;
+    for (const rule of pack.rules) entries[hintPrefix + rule.id] = rule;
+    for (const interval of pack.intervals) entries[intervalPrefix + interval.id] = interval;
+    return setStorage(entries);
 }
 
 export async function readLegacyIntervals(videoId: string, cid: string): Promise<Interval[]> {
@@ -137,7 +166,12 @@ export async function readLegacyIntervals(videoId: string, cid: string): Promise
 }
 
 export function isRulesChange(changes: Record<string, chrome.storage.StorageChange>): boolean {
-    return Object.keys(changes).some(key => key === enabledKey || key === autoApproveKey || key.startsWith(hintPrefix) || key.startsWith(intervalPrefix));
+    return isRecognitionChange(changes) || Object.keys(changes).some(key =>
+        key === enabledKey || key === autoApproveKey || key.startsWith(intervalPrefix));
+}
+
+export function isRecognitionChange(changes: Record<string, chrome.storage.StorageChange>): boolean {
+    return Object.keys(changes).some(key => key.startsWith(hintPrefix) || key.startsWith(builtInPrefix));
 }
 
 export function setEnabled(enabled: boolean): Promise<void> {

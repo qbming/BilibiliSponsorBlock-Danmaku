@@ -1,3 +1,4 @@
+import type { BuiltInRules } from "./builtInRules";
 import { Danmaku, HintTemplate, Interval, learnFromDanmaku, normalize, teachKeyword } from "./detect";
 import { button, element, intervalInputs, timeLabel } from "./ui";
 
@@ -13,6 +14,7 @@ export function ruleEditor(
     canSaveEpisode: boolean,
     cancel: () => void,
     commit: (draft: RuleDraft) => Promise<void>,
+    builtIn?: BuiltInRules,
 ): DocumentFragment {
     const view = doc.createDocumentFragment();
     const heading = element(doc, "header", "panel-heading");
@@ -27,7 +29,7 @@ export function ruleEditor(
     const sample = element(doc, "div", "card rule-sample");
     sample.append(element(doc, "time", "muted", timeLabel(item.time)), element(doc, "p", "", item.text));
     body.append(sample);
-    const example = learnFromDanmaku(item, duration);
+    const example = learnFromDanmaku(item, duration, builtIn);
     const fields = intervalInputs(doc, example.range);
     const choice = element(doc, "select");
     const keyword = element(doc, "input");

@@ -323,7 +323,7 @@ describe("Packaged extension and playback flow", () => {
             Object.defineProperty(options.crypto, "randomUUID", { value: randomUUID });
             options.eval(readFileSync(extensionDir + "/js/options.js", "utf8"));
             await waitFor(() => options.document.querySelector("#default-rules")?.textContent.includes("样例暗号"));
-            expect(options.document.querySelector("#builtin-rules").textContent).toContain("空降");
+            expect(options.document.querySelector("#builtin-words").value).toContain("空降");
             expect(options.document.querySelector("#rules").textContent).not.toContain("样例暗号");
             options.document.querySelector("#keyword").value = "地铁";
             options.document.querySelector("#rule-form").dispatchEvent(new options.Event("submit", { cancelable: true }));
@@ -359,7 +359,7 @@ describe("Packaged extension and playback flow", () => {
             control.click();
             await waitFor(() => Boolean(env.shadow()?.querySelector<HTMLInputElement>("#enabled")?.disabled === false));
             expect(env.shadow().querySelector("#default-rules").textContent).toContain("样例暗号");
-            expect(env.shadow().querySelector("#builtin-rules").textContent).toContain("跳过");
+            expect(env.shadow().querySelector<HTMLTextAreaElement>("#builtin-words").value).toContain("跳过");
             expect(doc.querySelector("#danmukuBox [data-danmaku-air]")).toBeTruthy();
             expect(env.shadow().querySelector<HTMLInputElement>("#enabled").checked).toBe(false);
             expect(env.settingsOpened()).toBe(0);
@@ -369,6 +369,64 @@ describe("Packaged extension and playback flow", () => {
             env.shadow().querySelector<HTMLInputElement>("#enabled").click();
             await waitFor(() => env.saved.danmakuEnabled === true && env.requested.includes("111:3"));
             expect(env.shadow().querySelector(".player-settings").hasAttribute("hidden")).toBe(false);
+        } finally {
+            env.win.close();
+        }
+    });
+
+    test("edits and restores built-in word groups and immediately updates the review", async () => {
+        const env = startFixture();
+        try {
+            await waitFor(() => Boolean(env.shadow()?.textContent.includes("2:34 → 4:48")));
+            env.choose("设置");
+            const settings = env.shadow();
+            const editor = settings.querySelector<HTMLDetailsElement>("#builtin-rules");
+            editor.open = true;
+            const select = editor.querySelector<HTMLSelectElement>("select");
+            const words = editor.querySelector<HTMLTextAreaElement>("textarea");
+            await waitFor(() => words.value.includes("空降"));
+            select.value = "compactSuffixes";
+            select.dispatchEvent(new env.win.Event("change"));
+            expect(words.value).toContain("国道");
+            words.value = "次列车\n次列车";
+            words.dispatchEvent(new env.win.Event("input"));
+            env.choose("保存词组");
+            await waitFor(() => settings.textContent.includes("2:36 → 4:48"));
+            expect(env.saved["danmakuBuiltIn:compactSuffixes"]).toEqual(["次列车"]);
+            expect(words.value).toBe("次列车");
+            env.choose("恢复默认");
+            await waitFor(() => settings.textContent.includes("2:34 → 4:48") && words.value.includes("国道"));
+            expect(env.saved["danmakuBuiltIn:compactSuffixes"]).toBeUndefined();
+        } finally {
+            env.win.close();
+        }
+    });
+
+    test("previews imported words, confirms again if local rules change, then applies them", async () => {
+        const env = startFixture();
+        try {
+            await waitFor(() => Boolean(env.shadow()?.textContent.includes("2:34 → 4:48")));
+            env.choose("设置");
+            const settings = env.shadow();
+            const file = settings.querySelector<HTMLInputElement>("#rule-import-file");
+            const source = JSON.stringify({
+                version: 1,
+                builtIn: { compactSuffixes: ["次列车"] },
+                rules: [{ id: "metro", keyword: "地铁", format: "compact", position: "before" }],
+            });
+            Object.defineProperty(file, "files", { value: [{ size: source.length, text: async () => source }] });
+            file.dispatchEvent(new env.win.Event("change"));
+            await waitFor(() => settings.querySelector("#rule-import-preview").textContent.includes("新增暗号"));
+            expect(env.saved["danmakuHint:metro"]).toBeUndefined();
+            env.chrome.storage.local.set({ "danmakuBuiltIn:compactSuffixes": ["国道"] });
+            env.choose("确认导入");
+            await waitFor(() => settings.textContent.includes("请核对新的预览"));
+            expect(env.saved["danmakuBuiltIn:compactSuffixes"]).toEqual(["国道"]);
+            env.choose("确认导入");
+            await waitFor(() => settings.textContent.includes("已导入 2 项变更"));
+            expect(env.saved["danmakuBuiltIn:compactSuffixes"]).toEqual(["次列车"]);
+            expect(settings.querySelector("#rules").textContent).toContain("地铁");
+            expect(settings.textContent).toContain("3:15 → 6:12");
         } finally {
             env.win.close();
         }
@@ -522,6 +580,31 @@ describe("Packaged extension and playback flow", () => {
             env.advancePlayback(155);
             expect(env.video.currentTime).toBe(155);
             expect(env.saved.danmakuAutoApprove).toBe(true);
+        } finally {
+            env.win.close();
+        }
+    });
+
+    test("updates future automatic skips after editing rules without reapplying an undone skip", async () => {
+        const env = startFixture(false, { danmakuAutoApprove: true });
+        try {
+            await waitFor(() => env.marks("approved").length === 2);
+            await env.video.play();
+            env.chrome.storage.local.set({ "danmakuBuiltIn:compactSuffixes": ["次列车"] });
+            await waitFor(() => Math.abs(parseFloat(env.marks("approved")[0]?.style.left) - 100 * 156 / 780) < 0.01);
+            env.advancePlayback(155);
+            expect(env.video.currentTime).toBe(155);
+            env.advancePlayback(156);
+            expect(env.video.currentTime).toBe(288);
+            env.choose("撤销");
+            expect(env.video.currentTime).toBe(156);
+            env.chrome.storage.local.remove("danmakuBuiltIn:compactSuffixes", () => undefined);
+            env.choose("弹幕空降");
+            await waitFor(() => Boolean(env.shadow()?.textContent.includes("2:34 → 4:48")));
+            env.video.currentTime = 153;
+            env.advancePlayback(155);
+            expect(env.video.currentTime).toBe(155);
+            expect(env.marks("approved")).toHaveLength(1);
         } finally {
             env.win.close();
         }

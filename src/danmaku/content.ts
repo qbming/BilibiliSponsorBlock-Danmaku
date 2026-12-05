@@ -6,7 +6,7 @@ import { pickNativeDanmaku } from "./nativeDanmaku";
 import { PlayerDecorations, TrackMark } from "./playerDecorations";
 import { PlayerTab, PlayerUi, ReviewRow } from "./playerUi";
 import { RuleDraft, ruleEditor } from "./ruleEditor";
-import { autoApproveKey, isRulesChange, LibraryState, readLegacyIntervals, readRules, saveDanmakuExample, saveInterval } from "./storage";
+import { autoApproveKey, isRecognitionChange, isRulesChange, LibraryState, readLegacyIntervals, readRules, saveDanmakuExample, saveInterval } from "./storage";
 
 interface Route {
     key: string;
@@ -63,6 +63,7 @@ class PlaybackSession {
     private readonly abort = new AbortController();
     private readonly decoration = new PlayerDecorations();
     private readonly skipped = new Set<Interval>();
+    private readonly undoneAutomatic: Interval[] = [];
     private readonly taught = new Map<string, Danmaku>();
     private video: HTMLVideoElement | null = null;
     private ui: PlayerUi | null = null;
@@ -229,11 +230,31 @@ class PlaybackSession {
     private tryAutomatic(): boolean {
         if (!this.rules?.autoApprove || !this.video || !playerDomIsReady(this.video) || this.pending || !this.mediaReady || this.verifying ||
             this.manualDecision || this.automaticDecision || this.ui?.isEditing) return false;
-        const ranges = this.rows.filter(row => row.kind !== "draft" && validInterval(row.start, row.end, this.duration()));
+        const ranges = this.automaticRanges();
         if (!ranges.length) return false;
         this.automaticDecision = true;
         this.approve(ranges, false);
         return true;
+    }
+
+    private automaticRanges(): Interval[] {
+        const duration = this.duration();
+        return this.rows.filter(row => row.kind !== "draft" && validInterval(row.start, row.end, duration) &&
+            !this.undoneAutomatic.some(undone => row.start < undone.end && undone.start < row.end));
+    }
+
+    private updateAutomaticApproval(): void {
+        const now = this.video?.currentTime ?? 0;
+        const revised: Interval[] = [];
+        for (const range of mergeIntervals(this.automaticRanges())) {
+            const existing = this.approved.find(item => item.start === range.start && item.end === range.end);
+            if (existing || range.start >= now) revised.push(existing ?? range);
+        }
+        this.approved = revised;
+        for (const skipped of this.skipped) {
+            if (!revised.includes(skipped)) this.skipped.delete(skipped);
+        }
+        this.schedule(false);
     }
 
     private offerReview(): boolean {
@@ -312,7 +333,7 @@ class PlaybackSession {
             validInterval(range.start, range.end, duration)).map(range => ({ ...range, kind: "saved" }));
         const drafts: ReviewRow[] = this.legacy.filter(range => validInterval(range.start, range.end, duration))
             .map(range => ({ ...range, kind: "draft" }));
-        const matches = detectSuggestions(this.searchableItems(), duration, this.rules.rules).filter(match => {
+        const matches = detectSuggestions(this.searchableItems(), duration, this.rules.rules, this.rules.builtIn).filter(match => {
             const manual = saved.find(rule => sameLanding(rule, match) && rule.start < match.end && match.start < rule.end);
             if (!manual) return true;
             if (Math.abs(manual.start - match.start) <= 1) {
@@ -353,7 +374,7 @@ class PlaybackSession {
         return true;
     }
 
-    async settingsChanged(autoChanged: boolean): Promise<boolean> {
+    async settingsChanged(refreshRules: boolean): Promise<boolean> {
         const rules = await readRules().catch(() => undefined);
         if (!rules || this.ended) return true;
         if (rules.enabled === false) {
@@ -368,7 +389,7 @@ class PlaybackSession {
             this.finish(false, false);
             return false;
         }
-        if (autoChanged && this.rules?.enabled !== false) {
+        if (refreshRules && this.rules?.enabled !== false) {
             this.rules = rules;
             this.rebuildRows();
             if (!rules.autoApprove && this.automaticDecision) {
@@ -377,8 +398,13 @@ class PlaybackSession {
                 this.approved = [];
                 this.skipped.clear();
                 this.ui?.clearToast();
+            } else if (this.automaticDecision) {
+                this.updateAutomaticApproval();
             }
-            if (!this.tryAutomatic()) this.render();
+            if (!this.tryAutomatic()) {
+                this.render();
+                this.offerReview();
+            }
         }
         return true;
     }
@@ -390,7 +416,7 @@ class PlaybackSession {
             : !this.info ? "暂时无法定位当前分 P，可以重新扫描。"
             : this.coverage === "partial" ? "仅获取到部分弹幕，建议可能有遗漏。"
             : this.coverage === "unavailable" ? "暂时无法读取弹幕，可以手动标记区间。"
-            : this.rows.length ? this.automaticDecision ? "已自动采用建议区间，可取消本次跳过。"
+            : this.rows.length ? this.automaticDecision && this.approved.length ? "已自动采用建议区间，可取消本次跳过。"
                 : "请核对弹幕依据与区间。确认后，播放器会在所选区间自动跳过。"
             : "没有发现足够的空降线索。";
         this.ui?.render({
@@ -461,7 +487,7 @@ class PlaybackSession {
             () => {
                 ui.closeEditor();
                 this.tryAutomatic();
-            }, draft => this.commitExample(item, draft, ui)));
+            }, draft => this.commitExample(item, draft, ui), this.rules?.builtIn));
     }
 
     private async commitExample(item: Danmaku, draft: RuleDraft, ui: PlayerUi): Promise<void> {
@@ -558,14 +584,17 @@ class PlaybackSession {
             this.skipDestination = range.end;
             video.currentTime = range.end;
             this.syncDecorations();
+            const automatic = this.automaticDecision;
             this.ui?.showSkip(now, range.end, () => {
                 if (this.ended || video !== this.video) return;
+                if (automatic) this.undoneAutomatic.push(range);
                 this.approved = this.approved.filter(item => item !== range);
                 this.skipped.delete(range);
                 video.currentTime = now;
+                if (automatic && this.automaticDecision) this.updateAutomaticApproval();
                 this.render();
                 this.schedule(false);
-            }, this.automaticDecision);
+            }, automatic);
             return;
         }
         if (!video.paused && video.playbackRate > 0) {
@@ -689,7 +718,7 @@ refresh();
 chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local" || !isRulesChange(changes) || !session) return;
     const current = session;
-    void current.settingsChanged(Boolean(changes[autoApproveKey])).then(enabled => {
+    void current.settingsChanged(Boolean(changes[autoApproveKey]) || isRecognitionChange(changes)).then(enabled => {
         if (enabled && current === session && changes.danmakuEnabled?.newValue === true) {
             createSession(current.route, null, undefined, Boolean(bound && !bound.paused), current.activeTab);
         }

@@ -1,4 +1,6 @@
-import * as packagedRules from "../../public/danmaku/default-rules.json";
+import { BuiltInGroup, BuiltInRules, defaultBuiltInRules, normalize } from "./builtInRules";
+
+export { normalize } from "./builtInRules";
 
 export interface Danmaku {
     time: number;
@@ -68,13 +70,9 @@ function pickStart(proposals: Proposal[]): Suggestion[] {
     return [...chosen.values()].sort((a, b) => a.start - b.start);
 }
 
-export const builtInRules = (packagedRules as { builtIn?: Record<string, unknown> }).builtIn ?? {};
-
-function phrases(group: string): string {
-    const values = builtInRules[group];
-    if (!Array.isArray(values)) return "(?!)";
-    const escaped = values.filter((value): value is string => typeof value === "string" && Boolean(normalize(value)))
-        .map(value => normalize(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+function phrasePattern(rules: BuiltInRules, group: BuiltInGroup): string {
+    const escaped = (rules[group] ?? []).map(normalize).sort((a, b) => b.length - a.length)
+        .map(word => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
     return escaped.length ? `(?:${escaped.join("|")})` : "(?!)";
 }
 
@@ -82,26 +80,34 @@ const number = "[0-9零〇一二两三四五六七八九十]{1,3}";
 const namedTime = new RegExp(`(${number})\\s*[分点时]\\s*(${number})\\s*秒?`, "g");
 const colonTime = /(?<![\d:])(?:(\d{1,2}):)?(\d{1,3}):([0-5]\d)(?![\d:])/g;
 const compact = "(?<![\\d.])([1-9]\\d{2,5})(?![\\d.])";
-const compactSuffix = `(?:号\\s*${phrases("numberedCodes")}|${phrases("compactSuffixes")})`;
-const disguisedTime = new RegExp(`(?:${compact}\\s*${compactSuffix}|${phrases("compactPrefixes")}\\s*:?\\s*${compact})`, "g");
-const navigation = new RegExp(`${phrases("navigation")}$`);
-const adLabel = phrases("adLabels");
-const adEnds = phrases("adEndSuffixes");
-const standaloneEnds = phrases("standaloneEnds");
-const adRange = new RegExp(`${adLabel}(?:时间|区间)?从?$`);
-const adRangeAfter = new RegExp(`^(?:这段是|是|的)?${adLabel}(?:时间|区间)?[\\s!。！~]*$`);
-const adLandingBefore = new RegExp(`(?:${adLabel}${phrases("adLandingSuffixes")}[在于]?|${phrases("mainContentCues")}(?:开始)?[在从于]?)$`);
-const adLandingAfter = new RegExp(`^(?:${adLabel}${adEnds}|${standaloneEnds}|${phrases("adSkipVerbs")}${adLabel})`);
-const startMarker = new RegExp(`${adLabel}${phrases("adStartSuffixes")}|^${phrases("standaloneStarts")}`);
-const endMarker = new RegExp(`${adLabel}${adEnds}|${standaloneEnds}`);
-const reject = new RegExp(`${phrases("negations")}(?:直接)?${phrases("negatedActions")}|${phrases("questionEndings")}[?？!！。~～]*$|[?？]`);
-const rangeNavigation = new RegExp(`^${phrases("rangeNavigation")}$`);
-const rangeConnector = new RegExp(`^\\s*(?:[-—–~～→－]+|到|至|${phrases("rangeNavigation")})\\s*$`);
 const timePunctuation = /^[\s,.!。！~～←→↑↓]*$/;
 
-export function normalize(text: string): string {
-    return text.normalize("NFKC").toLowerCase().trim();
+function rangeConnectorFor(rules: BuiltInRules): RegExp {
+    return new RegExp(`^\\s*(?:[-—–~～→－]+|到|至|${phrasePattern(rules, "rangeNavigation")})\\s*$`);
 }
+
+function compilePatterns(rules: BuiltInRules) {
+    const phrases = (group: BuiltInGroup) => phrasePattern(rules, group);
+    const adLabel = phrases("adLabels");
+    const adEnds = phrases("adEndSuffixes");
+    const standaloneEnds = phrases("standaloneEnds");
+    const compactSuffix = `(?:号\\s*${phrases("numberedCodes")}|${phrases("compactSuffixes")})`;
+    return {
+        disguisedTime: new RegExp(`(?:${compact}\\s*${compactSuffix}|${phrases("compactPrefixes")}\\s*:?\\s*${compact})`, "g"),
+        navigation: new RegExp(`${phrases("navigation")}$`),
+        adRange: new RegExp(`${adLabel}(?:时间|区间)?从?$`),
+        adRangeAfter: new RegExp(`^(?:这段是|是|的)?${adLabel}(?:时间|区间)?[\\s!。！~]*$`),
+        adLandingBefore: new RegExp(`(?:${adLabel}${phrases("adLandingSuffixes")}[在于]?|${phrases("mainContentCues")}(?:开始)?[在从于]?)$`),
+        adLandingAfter: new RegExp(`^(?:${adLabel}${adEnds}|${standaloneEnds}|${phrases("adSkipVerbs")}${adLabel})`),
+        startMarker: new RegExp(`${adLabel}${phrases("adStartSuffixes")}|^${phrases("standaloneStarts")}`),
+        endMarker: new RegExp(`${adLabel}${adEnds}|${standaloneEnds}`),
+        reject: new RegExp(`${phrases("negations")}(?:直接)?${phrases("negatedActions")}|${phrases("questionEndings")}[?？!！。~～]*$|[?？]`),
+        rangeNavigation: new RegExp(`^${phrases("rangeNavigation")}$`),
+        rangeConnector: rangeConnectorFor(rules),
+    };
+}
+
+const defaultPatterns = compilePatterns(defaultBuiltInRules);
 
 function readNumber(text: string): number {
     if (/^\d+$/.test(text)) return Number(text);
@@ -189,7 +195,7 @@ interface RuleChoice {
     template?: HintTemplate;
 }
 
-export function learnFromDanmaku(item: Danmaku, duration: number): { choices: RuleChoice[]; range: Interval } {
+export function learnFromDanmaku(item: Danmaku, duration: number, builtIn = defaultBuiltInRules): { choices: RuleChoice[]; range: Interval } {
     const text = normalize(item.text);
     const clocks = explicitTimes(text);
     const choices: RuleChoice[] = [];
@@ -210,7 +216,7 @@ export function learnFromDanmaku(item: Danmaku, duration: number): { choices: Ru
     for (const token of compactTimes(text)) {
         if (!clocks.some(clock => token.start < clock.end && token.end > clock.start)) asChoice(token, "compact");
     }
-    const explicitRange = clocks.length === 2 && rangeConnector.test(text.slice(clocks[0].end, clocks[1].start)) &&
+    const explicitRange = clocks.length === 2 && rangeConnectorFor(builtIn).test(text.slice(clocks[0].end, clocks[1].start)) &&
         validInterval(clocks[0].time, clocks[1].time, duration);
     return {
         choices,
@@ -218,7 +224,9 @@ export function learnFromDanmaku(item: Danmaku, duration: number): { choices: Ru
     };
 }
 
-function readHint(item: Danmaku, text: string, times: TimeToken[], duration: number, rules: HintRule[]): Hint | null {
+function readHint(item: Danmaku, text: string, times: TimeToken[], duration: number, rules: HintRule[],
+    patterns: ReturnType<typeof compilePatterns>): Hint | null {
+    const { rangeConnector, adRange, adRangeAfter, navigation, rangeNavigation, startMarker, adLandingBefore, adLandingAfter, disguisedTime } = patterns;
     const connector = times.length === 2 ? text.slice(times[0].end, times[1].start) : "";
     const isRange = rangeConnector.test(connector) && validInterval(times[0].time, times[1].time, duration, 5);
     if (isRange && (adRange.test(beforeToken(text, times[0])) || adRangeAfter.test(afterToken(text, times[1])))) {
@@ -288,7 +296,9 @@ function estimateLanding(hints: Hint[]): number {
     return [...votes].sort(([a, wa], [b, wb]) => wb - wa || Math.abs(a - center) - Math.abs(b - center) || b - a)[0][0];
 }
 
-export function detectSuggestions(items: Danmaku[], duration: number, rules: HintRule[] = []): Suggestion[] {
+export function detectSuggestions(items: Danmaku[], duration: number, rules: HintRule[] = [], builtIn = defaultBuiltInRules): Suggestion[] {
+    const patterns = builtIn === defaultBuiltInRules ? defaultPatterns : compilePatterns(builtIn);
+    const { reject, startMarker, endMarker } = patterns;
     const hints: Hint[] = [];
     const starts: Danmaku[] = [];
     const ends: Danmaku[] = [];
@@ -296,7 +306,7 @@ export function detectSuggestions(items: Danmaku[], duration: number, rules: Hin
         const text = normalize(item.text);
         if (text.length > 220 || !Number.isFinite(item.time) || item.time < 0 || item.time > duration || reject.test(text)) continue;
         const times = explicitTimes(text);
-        const hint = readHint(item, text, times, duration, rules);
+        const hint = readHint(item, text, times, duration, rules, patterns);
         if (hint) hints.push(hint);
         if (!hint && (rules.some(rule => rule.format === "start" && text.includes(normalize(rule.keyword))) ||
             (!times.length && !/\d/.test(text) && startMarker.test(text)))) starts.push(item);

@@ -1,4 +1,6 @@
-import { builtInRules, type HintRule } from "./detect";
+import { mountBuiltInEditor } from "./builtInSettings";
+import type { HintRule } from "./detect";
+import { mountRuleImport } from "./ruleImportSettings";
 import { connectSettings } from "./settings";
 import { deleteHintRule, deleteInterval, exportDefaultRules, isPackagedHintRule, LibraryState, saveHintRule, saveInterval } from "./storage";
 import { button, element, intervalInputs, timeLabel } from "./ui";
@@ -8,25 +10,6 @@ const formats: Record<HintRule["format"], string> = {
     explicit: "时间格式（4:48、4分48秒）",
     start: "提示广告开始",
     end: "提示广告结束",
-};
-
-const builtInLabels = {
-    navigation: "跳转口令",
-    rangeNavigation: "连接两个时间点的口令",
-    adLabels: "广告类型",
-    adStartSuffixes: "广告开始提示",
-    adEndSuffixes: "广告结束提示",
-    adLandingSuffixes: "广告落点提示",
-    adSkipVerbs: "跳过广告的动词",
-    standaloneStarts: "可独立使用的开始提示",
-    standaloneEnds: "可独立使用的结束提示",
-    mainContentCues: "正片落点提示",
-    compactPrefixes: "数字前的暗号",
-    numberedCodes: "「号」字后的暗号",
-    compactSuffixes: "数字后的暗号",
-    negations: "否定词",
-    negatedActions: "否定词所针对的动作",
-    questionEndings: "疑问语气词",
 };
 
 export function mountRuleSettings(root: HTMLElement): () => void {
@@ -61,22 +44,10 @@ export function mountRuleSettings(root: HTMLElement): () => void {
         return node;
     };
     const defaults = card("默认规则");
-    const builtIn = element(doc, "details", "builtin-rules");
-    builtIn.id = "builtin-rules";
-    const wordGroups = element(doc, "dl", "builtin-rule-groups");
-    for (const [key, label] of Object.entries(builtInLabels)) {
-        const configured = builtInRules[key];
-        const words = Array.isArray(configured) ? configured.filter(word => typeof word === "string" && word.trim()) : [];
-        if (!words.length) continue;
-        const group = element(doc, "div");
-        group.append(element(doc, "dt", "", label), element(doc, "dd", "muted", words.join("、")));
-        wordGroups.append(group);
-    }
-    builtIn.append(element(doc, "summary", "", "内置识别词"), wordGroups.childElementCount ? wordGroups :
-        element(doc, "p", "muted", "暂无内置识别词。"));
+    const builtIn = mountBuiltInEditor(doc);
     const defaultRules = element(doc, "ul", "settings-list");
     defaultRules.id = "default-rules";
-    defaults.append(builtIn, element(doc, "h3", "", "随扩展分发的暗号"), defaultRules);
+    defaults.append(builtIn.node, element(doc, "h3", "", "随扩展分发的暗号"), defaultRules);
 
     const keywords = card("自定义弹幕规则");
     const form = element(doc, "form", "rule-form");
@@ -97,11 +68,25 @@ export function mountRuleSettings(root: HTMLElement): () => void {
         format.append(option);
     }
     formatLabel.append(format);
+    const positionLabel = element(doc, "label", "field", "暗号的位置");
+    const position = element(doc, "select");
+    position.id = "hint-position";
+    for (const [value, name] of [["", "不限位置"], ["before", "时间前（如 地铁612）"], ["after", "时间后（如 612号电梯）"]]) {
+        const option = element(doc, "option", "", name);
+        option.value = value;
+        position.append(option);
+    }
+    positionLabel.append(position);
+    const updatePosition = () => {
+        position.disabled = format.value === "start" || format.value === "end";
+        positionLabel.hidden = position.disabled;
+    };
+    format.onchange = updatePosition;
     const submit = button(doc, "添加规则", "primary");
     submit.type = "submit";
     const cancel = button(doc, "取消编辑");
     cancel.hidden = true;
-    form.append(keywordLabel, formatLabel, submit, cancel);
+    form.append(keywordLabel, formatLabel, positionLabel, submit, cancel);
     const rules = element(doc, "ul", "settings-list");
     rules.id = "rules";
     keywords.append(form, rules);
@@ -111,18 +96,18 @@ export function mountRuleSettings(root: HTMLElement): () => void {
     intervals.id = "intervals";
     episodes.append(intervals);
 
-    const sharing = card("导出默认规则", "下载文件会保留内置识别词，并包含你选中的规则。");
+    const sharing = card("导入与导出", "导入前先查看变更。下载文件包含当前内置词表和选中的规则。");
     const exportRules = checkbox("暗号规则", "");
     exportRules.input.checked = true;
     const exportIntervals = checkbox("本集区间（含视频标题和 CID）", "");
     const download = button(doc, "下载 default-rules.json");
     download.disabled = true;
-    sharing.append(exportRules.field, exportIntervals.field, download);
+    sharing.append(mountRuleImport(doc), exportRules.field, exportIntervals.field, download);
 
     const status = element(doc, "p", "status settings-status");
     status.id = "status";
     status.setAttribute("role", "status");
-    view.append(switches, defaults, keywords, episodes, sharing, status);
+    view.append(switches, sharing, defaults, keywords, episodes, status);
     root.append(view);
 
     let editing: HintRule | undefined;
@@ -130,11 +115,13 @@ export function mountRuleSettings(root: HTMLElement): () => void {
     const resetForm = () => {
         editing = undefined;
         form.reset();
+        updatePosition();
         submit.textContent = "添加规则";
         cancel.hidden = true;
     };
     const updateExport = () => {
         download.disabled = !loaded || !(
+            Object.keys(loaded.builtIn).length ||
             exportRules.input.checked && loaded.rules.length ||
             exportIntervals.input.checked && loaded.intervals.length
         );
@@ -147,7 +134,8 @@ export function mountRuleSettings(root: HTMLElement): () => void {
         submit.disabled = true;
         try {
             const kind = format.value as HintRule["format"];
-            await saveHintRule(keyword.value, kind, editing?.id, kind === editing?.format ? editing.position : undefined);
+            const side = position.disabled ? undefined : position.value as HintRule["position"] || undefined;
+            await saveHintRule(keyword.value, kind, editing?.id, side);
             resetForm();
             report("识别规则已保存。");
         } catch (error) {
@@ -201,6 +189,7 @@ export function mountRuleSettings(root: HTMLElement): () => void {
 
     function render(state: LibraryState): void {
         loaded = state;
+        builtIn.update(state.builtIn);
         updateExport();
         if (editing && !state.rules.some(rule => rule.id === editing.id)) resetForm();
         const shipped: HTMLElement[] = [];
@@ -214,6 +203,8 @@ export function mountRuleSettings(root: HTMLElement): () => void {
                     editing = rule;
                     keyword.value = rule.keyword;
                     format.value = rule.format;
+                    position.value = rule.position ?? "";
+                    updatePosition();
                     submit.textContent = "保存修改";
                     cancel.hidden = false;
                     keyword.focus();
