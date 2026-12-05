@@ -2,8 +2,7 @@
 
 B 站视频播放前，扩展扫描当前分 P 可获取的弹幕，从明示时间和常见暗号中整理出可能的跳过区间。面板显示弹幕原文、弹幕出现时间、建议起止时间和预计跳过时长。你可以逐段勾选、修改时间，或者选择完整播放。确认的区间会在播放到起点时跳过，也可以撤销最近一次跳过。
 
-本修改版由 [BilibiliSponsorBlock](https://github.com/hanydd/BilibiliSponsorBlock) 改造而来。它直接读取 B 站公开提供的弹幕，将识别和规则保存放在本机。安装和使用无需部署 SponsorBlockServer 或导入旧数据库。新版界面采用与 B 站播放器协调的蓝色强调色、紧凑控件和浅深色主题，并提供独立的本地规则管理页。
-
+本修改版由 [BilibiliSponsorBlock](https://github.com/hanydd/BilibiliSponsorBlock) 改造而来。它直接读取 B 站公开提供的弹幕，将识别和规则保存放在本机。
 ## 安装与使用
 
 1. 解压 Chromium 扩展包，打开 Chrome 111+ 或兼容版本 Edge 的扩展管理页面，启用「开发者模式」。
