@@ -1,0 +1,12 @@
+{
+    "manifest_version": 3,
+    "minimum_chrome_version": "111",
+    "permissions": ["storage"],
+    "host_permissions": ["https://api.bilibili.com/*"],
+    "background": { "service_worker": "js/background.js" },
+    "action": {
+        "default_title": "弹幕空降",
+        "default_popup": "danmaku/popup.html",
+        "default_icon": "icons/IconSponsorBlocker32px.png"
+    }
+}

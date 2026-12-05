@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>弹幕空降 · 小电视空降助手</title>
+    <link rel="stylesheet" href="theme.css">
+    <link rel="stylesheet" href="pages.css">
+    <script src="../js/popup.js" defer></script>
+</head>
+<body class="popup">
+    <main class="popup-main">
+        <header class="brand">
+            <img src="../icons/IconSponsorBlocker64px.png" width="38" height="38" alt="">
+            <div>
+                <h1>弹幕空降</h1>
+                <p class="muted">小电视空降助手</p>
+            </div>
+        </header>
+        <label class="switch-row">
+            <span><strong>播放前提醒</strong><small>根据当前视频弹幕建议跳过区间</small></span>
+            <input id="enabled" type="checkbox" role="switch" disabled>
+        </label>
+        <div class="popup-actions">
+            <button id="manage" class="button" type="button">管理本地规则</button>
+            <button id="video" class="button primary" type="button">查看当前视频</button>
+        </div>
+        <p class="status" id="status" role="status"></p>
+    </main>
+</body>
+</html>

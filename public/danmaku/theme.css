@@ -1,0 +1,84 @@
+:root, :host {
+    color-scheme: light dark;
+    --dan-surface: #fff;
+    --dan-soft: #f5f7f9;
+    --dan-text: #18191c;
+    --dan-muted: #555e69;
+    --dan-border: #e3e5e7;
+    --dan-blue: #007da9;
+    --dan-accent: #00aeec;
+    --dan-tint: #e6f7fe;
+    --dan-pink: #c33364;
+    --dan-pink-bg: #ffedf4;
+    --dan-error: #aa2b47;
+    --dan-shadow: 0 10px 36px rgba(24, 25, 28, .15);
+    font: 14px/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+    color: var(--dan-text);
+}
+@media (prefers-color-scheme: dark) {
+    :root, :host {
+        --dan-surface: #202124;
+        --dan-soft: #2a2c30;
+        --dan-text: #f0f1f4;
+        --dan-muted: #b1b8c2;
+        --dan-border: #3d4046;
+        --dan-blue: #71d8ff;
+        --dan-tint: #153b4e;
+        --dan-pink: #ffa1be;
+        --dan-pink-bg: #4a2637;
+        --dan-error: #ff9ab0;
+        --dan-shadow: 0 10px 36px rgba(0, 0, 0, .45);
+    }
+}
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+h1, h2, h3, p { margin: 0; }
+button, input, select { font: inherit; }
+.button {
+    min-height: 34px;
+    border: 1px solid var(--dan-border);
+    border-radius: 8px;
+    padding: 5px 12px;
+    cursor: pointer;
+    background: var(--dan-surface);
+    color: var(--dan-text);
+    white-space: nowrap;
+    transition: background-color .15s ease, border-color .15s ease;
+}
+.button:hover { border-color: var(--dan-accent); background: var(--dan-tint); }
+.button.primary { background: var(--dan-blue); border-color: transparent; color: var(--dan-surface); font-weight: 650; }
+.button.primary:hover { filter: brightness(1.08); }
+.button.ghost { border-color: transparent; background: transparent; color: var(--dan-blue); }
+.button.ghost:hover { background: var(--dan-tint); }
+.button.danger { color: var(--dan-error); }
+.button:disabled { opacity: .48; cursor: default; }
+button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible, a:focus-visible {
+    outline: 2px solid var(--dan-accent);
+    outline-offset: 2px;
+}
+.field { display: grid; gap: 4px; font-size: 12px; color: var(--dan-muted); }
+.field input, .field select {
+    color: var(--dan-text);
+    background: var(--dan-surface);
+    border: 1px solid var(--dan-border);
+    border-radius: 7px;
+    min-width: 0;
+    padding: 6px 8px;
+}
+input[type="checkbox"] { accent-color: var(--dan-blue); }
+.tag {
+    display: inline-block;
+    width: fit-content;
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    background: var(--dan-tint);
+    color: var(--dan-blue);
+}
+.tag.pink { background: var(--dan-pink-bg); color: var(--dan-pink); }
+.muted { color: var(--dan-muted); }
+.status { color: var(--dan-muted); font-size: 13px; }
+.status.error { color: var(--dan-error); }
+.time-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.time-fields input, time, .time { font-variant-numeric: tabular-nums; }

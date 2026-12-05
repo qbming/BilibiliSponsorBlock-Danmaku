@@ -1,0 +1,16 @@
+{
+    "name": "小电视空降助手 · 弹幕版",
+    "short_name": "弹幕空降",
+    "version": "0.19.0",
+    "description": "在 B 站视频播放前，根据弹幕建议跳过区间。支持自定义识别规则和本地保存。",
+    "icons": {
+        "16": "icons/IconSponsorBlocker16px.png",
+        "32": "icons/IconSponsorBlocker32px.png",
+        "64": "icons/IconSponsorBlocker64px.png",
+        "128": "icons/IconSponsorBlocker128px.png"
+    },
+    "options_ui": {
+        "page": "danmaku/options.html",
+        "open_in_tab": true
+    }
+}

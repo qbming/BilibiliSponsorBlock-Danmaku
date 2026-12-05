@@ -1,0 +1,14 @@
+{
+    "manifest_version": 2,
+    "permissions": ["storage", "https://api.bilibili.com/*"],
+    "background": { "scripts": ["js/background.js"], "persistent": false },
+    "browser_action": {
+        "default_title": "弹幕空降",
+        "default_popup": "danmaku/popup.html",
+        "default_icon": "icons/IconSponsorBlocker32px.png"
+    },
+    "web_accessible_resources": ["js/document.js"],
+    "browser_specific_settings": {
+        "gecko": { "id": "danmaku-airdrop@bilibilisponsorblock.local", "strict_min_version": "103.0" }
+    }
+}

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>本地规则 · 弹幕空降</title>
+    <link rel="stylesheet" href="theme.css">
+    <link rel="stylesheet" href="pages.css">
+    <script src="../js/options.js" defer></script>
+</head>
+<body class="options">
+    <main class="settings">
+        <header class="settings-hero brand">
+            <img src="../icons/IconSponsorBlocker64px.png" width="52" height="52" alt="">
+            <div>
+                <h1>本地规则</h1>
+                <p class="muted">管理弹幕识别方式和已保存的跳过区间</p>
+            </div>
+        </header>
+        <section class="settings-card">
+            <label class="switch-row">
+                <span><strong>播放前提醒</strong><small>有建议时，核对弹幕与时间后再选择跳过。</small></span>
+                <input id="enabled" type="checkbox" role="switch" disabled>
+            </label>
+        </section>
+        <section class="settings-card" aria-labelledby="hint-heading">
+            <header class="section-heading">
+                <h2 id="hint-heading">弹幕识别规则</h2>
+                <p class="muted">添加圈内暗号，例如“地铁”。匹配后可把「地铁 448」里的数字识别为 4:48。</p>
+            </header>
+            <form id="rule-form" class="rule-form">
+                <label class="field">关键词
+                    <input id="keyword" placeholder="例如：地铁" maxlength="40" required>
+                </label>
+                <label class="field">识别格式
+                    <select id="format">
+                        <option value="compact">紧凑数字与时间格式</option>
+                        <option value="explicit">时间格式（4:48、4分48秒）</option>
+                    </select>
+                </label>
+                <button id="submit" class="button primary" type="submit">添加规则</button>
+                <button id="cancel" class="button" type="button" hidden>取消编辑</button>
+            </form>
+            <ul id="rules" class="settings-list"></ul>
+        </section>
+        <section class="settings-card" aria-labelledby="interval-heading">
+            <header class="section-heading">
+                <h2 id="interval-heading">已保存的本集区间</h2>
+                <p class="muted">可从播放器的「弹幕空降」面板添加。再次打开对应视频时会列出这些区间。</p>
+            </header>
+            <ul id="intervals" class="settings-list"></ul>
+        </section>
+        <p class="status settings-status" id="status" role="status"></p>
+    </main>
+</body>
+</html>
