@@ -322,6 +322,9 @@ describe("Packaged extension and playback flow", () => {
             options.chrome = env.chrome;
             Object.defineProperty(options.crypto, "randomUUID", { value: randomUUID });
             options.eval(readFileSync(extensionDir + "/js/options.js", "utf8"));
+            await waitFor(() => options.document.querySelector("#default-rules")?.textContent.includes("样例暗号"));
+            expect(options.document.querySelector("#builtin-rules").textContent).toContain("空降");
+            expect(options.document.querySelector("#rules").textContent).not.toContain("样例暗号");
             options.document.querySelector("#keyword").value = "地铁";
             options.document.querySelector("#rule-form").dispatchEvent(new options.Event("submit", { cancelable: true }));
             await waitFor(() => options.document.querySelector("#rules").textContent.includes("地铁"), "saved keyword");
@@ -355,6 +358,8 @@ describe("Packaged extension and playback flow", () => {
             expect(doc.querySelector("#bili-header").innerHTML).toBe('<nav class="bili-header__bar">B 站导航</nav>');
             control.click();
             await waitFor(() => Boolean(env.shadow()?.querySelector<HTMLInputElement>("#enabled")?.disabled === false));
+            expect(env.shadow().querySelector("#default-rules").textContent).toContain("样例暗号");
+            expect(env.shadow().querySelector("#builtin-rules").textContent).toContain("跳过");
             expect(doc.querySelector("#danmukuBox [data-danmaku-air]")).toBeTruthy();
             expect(env.shadow().querySelector<HTMLInputElement>("#enabled").checked).toBe(false);
             expect(env.settingsOpened()).toBe(0);
@@ -394,7 +399,7 @@ describe("Packaged extension and playback flow", () => {
             expect(JSON.parse(await content)).toEqual({
                 version: 1,
                 builtIn: packagedRules.builtIn,
-                rules: [{ id: "a", keyword: "地铁", format: "compact" }],
+                rules: [...packagedRules.rules, { id: "a", keyword: "地铁", format: "compact" }],
                 intervals: [],
             });
             const picks = env.shadow().querySelectorAll<HTMLInputElement>(".rule-export-choice input");
@@ -467,19 +472,25 @@ describe("Packaged extension and playback flow", () => {
     test("automatically approves, respects an early seek, and puts the skip notification by the title", async () => {
         const env = startFixture(false, { danmakuAutoApprove: true });
         try {
+            const doc = env.win.document;
             env.video.currentTime = 155;
             await waitFor(() => env.marks("approved").length === 2);
             expect(env.shadow()).toBeUndefined();
             expect(env.video.paused).toBe(true);
+            expect(doc.querySelector(".danmaku-air-title-toast")).toBeNull();
             await env.video.play();
             expect(env.video.paused).toBe(false);
+            const notice = doc.querySelector("body > .danmaku-air-title-toast");
+            expect(notice?.querySelector("[role=status]")?.textContent).toBe("已自动同意跳过 2 个区间");
+            env.video.pause();
+            await env.video.play();
+            expect(doc.querySelector("body > .danmaku-air-title-toast")).toBe(notice);
             env.advancePlayback(156);
             expect(env.video.currentTime).toBe(156);
             env.advancePlayback(288);
             env.video.currentTime = 153;
             env.advancePlayback(155);
             expect(env.video.currentTime).toBe(288);
-            const doc = env.win.document;
             expect(doc.querySelector("body > .danmaku-air-title-toast [role=status]")?.textContent)
                 .toBe("已自动跳过 2:35 → 4:48");
             expect(doc.querySelector(".video-title").innerHTML).toBe("测试视频");
@@ -500,6 +511,40 @@ describe("Packaged extension and playback flow", () => {
         }
     });
 
+    test("can cancel the automatic skips from the playback notice", async () => {
+        const env = startFixture(false, { danmakuAutoApprove: true });
+        try {
+            await waitFor(() => env.marks("approved").length === 2);
+            await env.video.play();
+            env.choose("取消本次跳过");
+            expect(env.win.document.querySelector(".danmaku-air-title-toast")).toBeNull();
+            expect(env.marks("approved")).toHaveLength(0);
+            env.advancePlayback(155);
+            expect(env.video.currentTime).toBe(155);
+            expect(env.saved.danmakuAutoApprove).toBe(true);
+        } finally {
+            env.win.close();
+        }
+    });
+
+    test("keeps an automatic intro skip queued until playback starts", async () => {
+        const env = startFixture(false, {
+            danmakuAutoApprove: true,
+            "danmakuInterval:intro": { id: "intro", cid: "111", title: "片头", start: 0, end: 30 },
+        });
+        try {
+            await waitFor(() => env.marks("approved").length === 3);
+            expect(env.video.currentTime).toBe(0);
+            expect(env.win.document.querySelector(".danmaku-air-title-toast")).toBeNull();
+            await env.video.play();
+            expect(env.video.currentTime).toBe(30);
+            expect(env.win.document.querySelector(".danmaku-air-title-toast [role=status]")?.textContent)
+                .toBe("已自动跳过 0:00 → 0:30");
+        } finally {
+            env.win.close();
+        }
+    });
+
     test("switches to automatic approval while waiting for the playback decision", async () => {
         const env = startFixture();
         try {
@@ -508,6 +553,8 @@ describe("Packaged extension and playback flow", () => {
             expect(env.video.paused).toBe(true);
             env.chrome.storage.local.set({ danmakuAutoApprove: true });
             await waitFor(() => env.marks("approved").length === 2 && !env.video.paused);
+            expect(env.win.document.querySelector(".danmaku-air-title-toast [role=status]")?.textContent)
+                .toBe("已自动同意跳过 2 个区间");
         } finally {
             env.win.close();
         }

@@ -84,6 +84,10 @@ const defaults = parseDefaultRules(packagedDefaults);
 const sharedRules = new Map(defaults.rules.map(rule => [rule.id, rule]));
 const sharedIntervals = new Map(defaults.intervals.map(interval => [interval.id, interval]));
 
+export function isPackagedHintRule(id: string): boolean {
+    return sharedRules.has(id);
+}
+
 export function mergeRuleStorage(base: DefaultRules, stored: Record<string, unknown>): LibraryState {
     const rules = new Map(base.rules.map(rule => [rule.id, rule]));
     const intervals = new Map(base.intervals.map(interval => [interval.id, interval]));
@@ -153,7 +157,7 @@ export function saveHintRule(keyword: string, format: HintRule["format"], id: st
 
 export function deleteHintRule(id: string): Promise<void> {
     const key = hintPrefix + id;
-    return sharedRules.has(id) ? setStorage({ [key]: false }) : remove(key);
+    return isPackagedHintRule(id) ? setStorage({ [key]: false }) : remove(key);
 }
 
 export function saveInterval(cid: string, title: string, range: Interval, id: string = crypto.randomUUID()): Promise<string> {

@@ -5,7 +5,7 @@ const videoTitles = [
 ];
 const topBars = ".bili-header__bar, .bili-header .mini-header, #bili-header-container .mini-header";
 
-export function mountTitleToast(doc: Document, text: string, undo: HTMLButtonElement): (() => void) | null {
+export function mountTitleToast(doc: Document, text: string, action: HTMLButtonElement): (() => void) | null {
     if (!doc.body || doc.fullscreenElement) return null;
     const title = doc.querySelector<HTMLElement>(videoTitles.join(","));
     if (!title) return null;
@@ -14,7 +14,7 @@ export function mountTitleToast(doc: Document, text: string, undo: HTMLButtonEle
     const toast = element(doc, "div", "danmaku-air-title-toast");
     const message = element(doc, "span", "", text);
     message.setAttribute("role", "status");
-    toast.append(message, undo);
+    toast.append(message, action);
 
     const position = () => {
         if (!title.isConnected || doc.fullscreenElement) return false;

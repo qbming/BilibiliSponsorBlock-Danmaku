@@ -1,6 +1,6 @@
-import type { HintRule } from "./detect";
+import { builtInRules, type HintRule } from "./detect";
 import { connectSettings } from "./settings";
-import { deleteHintRule, deleteInterval, exportDefaultRules, LibraryState, saveHintRule, saveInterval } from "./storage";
+import { deleteHintRule, deleteInterval, exportDefaultRules, isPackagedHintRule, LibraryState, saveHintRule, saveInterval } from "./storage";
 import { button, element, intervalInputs, timeLabel } from "./ui";
 
 const formats: Record<HintRule["format"], string> = {
@@ -8,6 +8,25 @@ const formats: Record<HintRule["format"], string> = {
     explicit: "时间格式（4:48、4分48秒）",
     start: "提示广告开始",
     end: "提示广告结束",
+};
+
+const builtInLabels = {
+    navigation: "跳转口令",
+    rangeNavigation: "连接两个时间点的口令",
+    adLabels: "广告类型",
+    adStartSuffixes: "广告开始提示",
+    adEndSuffixes: "广告结束提示",
+    adLandingSuffixes: "广告落点提示",
+    adSkipVerbs: "跳过广告的动词",
+    standaloneStarts: "可独立使用的开始提示",
+    standaloneEnds: "可独立使用的结束提示",
+    mainContentCues: "正片落点提示",
+    compactPrefixes: "数字前的暗号",
+    numberedCodes: "「号」字后的暗号",
+    compactSuffixes: "数字后的暗号",
+    negations: "否定词",
+    negatedActions: "否定词所针对的动作",
+    questionEndings: "疑问语气词",
 };
 
 export function mountRuleSettings(root: HTMLElement): () => void {
@@ -41,7 +60,25 @@ export function mountRuleSettings(root: HTMLElement): () => void {
         node.append(header);
         return node;
     };
-    const keywords = card("弹幕识别规则");
+    const defaults = card("默认规则");
+    const builtIn = element(doc, "details", "builtin-rules");
+    builtIn.id = "builtin-rules";
+    const wordGroups = element(doc, "dl", "builtin-rule-groups");
+    for (const [key, label] of Object.entries(builtInLabels)) {
+        const configured = builtInRules[key];
+        const words = Array.isArray(configured) ? configured.filter(word => typeof word === "string" && word.trim()) : [];
+        if (!words.length) continue;
+        const group = element(doc, "div");
+        group.append(element(doc, "dt", "", label), element(doc, "dd", "muted", words.join("、")));
+        wordGroups.append(group);
+    }
+    builtIn.append(element(doc, "summary", "", "内置识别词"), wordGroups.childElementCount ? wordGroups :
+        element(doc, "p", "muted", "暂无内置识别词。"));
+    const defaultRules = element(doc, "ul", "settings-list");
+    defaultRules.id = "default-rules";
+    defaults.append(builtIn, element(doc, "h3", "", "随扩展分发的暗号"), defaultRules);
+
+    const keywords = card("自定义弹幕规则");
     const form = element(doc, "form", "rule-form");
     form.id = "rule-form";
     const keywordLabel = element(doc, "label", "field", "关键词");
@@ -85,7 +122,7 @@ export function mountRuleSettings(root: HTMLElement): () => void {
     const status = element(doc, "p", "status settings-status");
     status.id = "status";
     status.setAttribute("role", "status");
-    view.append(switches, keywords, episodes, sharing, status);
+    view.append(switches, defaults, keywords, episodes, sharing, status);
     root.append(view);
 
     let editing: HintRule | undefined;
@@ -166,21 +203,29 @@ export function mountRuleSettings(root: HTMLElement): () => void {
         loaded = state;
         updateExport();
         if (editing && !state.rules.some(rule => rule.id === editing.id)) resetForm();
-        rules.replaceChildren(...state.rules.map(rule => item(
-            rule.keyword,
-            rule.position === "after" ? "识别暗号前面的时间" :
-                rule.position === "before" ? "识别暗号后面的时间" : formats[rule.format],
-            () => {
-                editing = rule;
-                keyword.value = rule.keyword;
-                format.value = rule.format;
-                submit.textContent = "保存修改";
-                cancel.hidden = false;
-                keyword.focus();
-            },
-            () => deleteHintRule(rule.id),
-        )));
-        if (!state.rules.length) rules.append(element(doc, "li", "muted", "暂无自定义识别规则。"));
+        const shipped: HTMLElement[] = [];
+        const custom: HTMLElement[] = [];
+        for (const rule of state.rules) {
+            const entry = item(
+                rule.keyword,
+                rule.position === "after" ? "识别暗号前面的时间" :
+                    rule.position === "before" ? "识别暗号后面的时间" : formats[rule.format],
+                () => {
+                    editing = rule;
+                    keyword.value = rule.keyword;
+                    format.value = rule.format;
+                    submit.textContent = "保存修改";
+                    cancel.hidden = false;
+                    keyword.focus();
+                },
+                () => deleteHintRule(rule.id),
+            );
+            (isPackagedHintRule(rule.id) ? shipped : custom).push(entry);
+        }
+        defaultRules.replaceChildren(...shipped);
+        rules.replaceChildren(...custom);
+        if (!shipped.length) defaultRules.append(element(doc, "li", "muted", "当前没有生效的默认暗号。"));
+        if (!custom.length) rules.append(element(doc, "li", "muted", "暂无自定义识别规则。"));
 
         intervals.replaceChildren(...state.intervals.map(range => {
             const li = item(range.title || "未命名视频", `${timeLabel(range.start)} → ${timeLabel(range.end)} · CID ${range.cid}`, () => {

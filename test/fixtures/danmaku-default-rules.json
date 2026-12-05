@@ -18,6 +18,8 @@
         "negatedActions": ["跳", "空降"],
         "questionEndings": ["吗", "么", "呢"]
     },
-    "rules": [],
+    "rules": [
+        { "id": "default-test-rule", "keyword": "样例暗号", "format": "compact" }
+    ],
     "intervals": []
 }

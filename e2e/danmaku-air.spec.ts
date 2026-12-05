@@ -186,11 +186,12 @@ test("saves and manages rules locally, with no carryover to a different part", a
     await expect(panel.getByText("本集规则已保存。")).toBeVisible();
     const review = page.locator(".bpx-player-control-bottom-right").getByRole("button", { name: "弹幕空降", exact: true });
     await panel.getByRole("button", { name: "设置", exact: true }).click();
+    await expect(panel.locator("#default-rules")).toContainText("样例暗号");
     await expect(panel.getByText("2:34 → 4:48 · CID 1234")).toBeVisible();
     await panel.getByLabel("关键词").fill("地铁");
     await panel.getByRole("button", { name: "添加规则" }).click();
     await expect(panel.getByText("地铁", { exact: true })).toBeVisible();
-    await panel.getByRole("button", { name: "编辑" }).first().click();
+    await panel.locator("#rules").getByRole("button", { name: "编辑", exact: true }).click();
     await panel.getByLabel("关键词").fill("航站楼");
     await panel.getByRole("button", { name: "保存修改" }).click();
     await expect(panel.getByText("航站楼", { exact: true })).toBeVisible();

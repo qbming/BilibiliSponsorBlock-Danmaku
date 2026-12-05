@@ -226,7 +226,7 @@ export class PlayerUi {
         this.setOpen(true, true);
     }
 
-    private clearToast(): void {
+    clearToast(): void {
         clearTimeout(this.toastTimer);
         this.cleanupTitleToast?.();
         this.cleanupTitleToast = undefined;
@@ -463,17 +463,25 @@ export class PlayerUi {
     }
 
     showSkip(from: number, to: number, undo: () => void, automatic = false): void {
+        const message = `${automatic ? "已自动跳过" : "已跳过"} ${timeLabel(from)} → ${timeLabel(to)}`;
+        this.showPlaybackToast(message, "撤销", undo, automatic);
+    }
+
+    showAutomaticApproval(count: number, cancel: () => void): void {
+        this.showPlaybackToast(`已自动同意跳过 ${count} 个区间`, "取消本次跳过", cancel, true);
+    }
+
+    private showPlaybackToast(message: string, label: string, onAction: () => void, nearTitle: boolean): void {
         this.clearToast();
-        const revert = button(this.doc, "撤销", "ghost");
-        revert.onclick = event => {
+        const action = button(this.doc, label, "ghost");
+        action.onclick = event => {
             event.stopPropagation();
             this.clearToast();
-            undo();
+            onAction();
         };
-        const message = `${automatic ? "已自动跳过" : "已跳过"} ${timeLabel(from)} → ${timeLabel(to)}`;
-        if (automatic) this.cleanupTitleToast = mountTitleToast(this.doc, message, revert);
+        if (nearTitle) this.cleanupTitleToast = mountTitleToast(this.doc, message, action);
         if (!this.cleanupTitleToast) {
-            this.toast.replaceChildren(this.doc.createTextNode(message), revert);
+            this.toast.replaceChildren(this.doc.createTextNode(message), action);
             this.toast.hidden = false;
             this.placeUi();
         }

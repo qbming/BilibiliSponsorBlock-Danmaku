@@ -38,6 +38,12 @@ body { margin: 0; }
 .settings-card { background: var(--dan-surface); border: 1px solid var(--dan-border); border-radius: 12px; padding: 16px; display: grid; gap: 12px; }
 .section-heading h2 { font-size: 17px; }
 .section-heading p { margin-top: 4px; }
+.builtin-rules { border: 1px solid var(--dan-border); border-radius: 8px; padding: 8px 10px; }
+.builtin-rules > summary { cursor: pointer; font-weight: 600; }
+.builtin-rule-groups { display: grid; gap: 7px; margin: 8px 0 0; }
+.builtin-rule-groups dt { font-weight: 600; }
+.builtin-rule-groups dd { margin: 0; overflow-wrap: anywhere; }
+.rule-settings h3 { font-size: 14px; }
 .rule-form { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
 .rule-form .field { min-width: min(170px, 100%); flex: 1; }
 .settings-list { list-style: none; margin: 0; padding: 0; }

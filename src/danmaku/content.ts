@@ -82,6 +82,7 @@ class PlaybackSession {
     private decided = false;
     private manualDecision = false;
     private automaticDecision = false;
+    private automaticNoticeShown = false;
     private playbackStarted = false;
     private resumeRequested = false;
     private holding?: ReturnType<typeof setTimeout>;
@@ -199,6 +200,7 @@ class PlaybackSession {
         this.render();
         if (reopened && this.ui.isAvailable) this.ui.openTab(reopened);
         if (!this.tryAutomatic()) this.offerReview();
+        this.showAutomaticNotice();
     }
 
     loaded(video: HTMLVideoElement, event: string): void {
@@ -245,11 +247,32 @@ class PlaybackSession {
 
     private approve(intervals: Interval[], manual: boolean): void {
         this.manualDecision = manual;
-        if (manual) this.automaticDecision = false;
+        if (manual && this.automaticDecision) {
+            this.automaticDecision = false;
+            this.ui?.clearToast();
+        }
+        const alreadyPlaying = this.video?.paused === false;
         this.approved = mergeIntervals(intervals);
         this.skipped.clear();
         this.finish(manual && !this.playbackStarted, manual || this.ui?.activeTab !== "settings");
+        if (alreadyPlaying) this.showAutomaticNotice();
         this.schedule(true);
+    }
+
+    private showAutomaticNotice(): void {
+        if (!this.automaticDecision || this.automaticNoticeShown || !this.approved.length ||
+            !this.ui || !this.video || this.video.paused || this.verifying || !this.mediaReady) return;
+        this.automaticNoticeShown = true;
+        this.ui.showAutomaticApproval(this.approved.length, () => this.cancelSkips());
+    }
+
+    private cancelSkips(): void {
+        this.manualDecision = true;
+        this.automaticDecision = false;
+        this.approved = [];
+        this.skipped.clear();
+        this.ui?.clearToast();
+        this.finish(!this.playbackStarted);
     }
 
     private syncDecorations(): void {
@@ -341,6 +364,7 @@ class PlaybackSession {
             this.rows = [];
             this.preview = undefined;
             this.skipped.clear();
+            this.ui?.clearToast();
             this.finish(false, false);
             return false;
         }
@@ -349,8 +373,10 @@ class PlaybackSession {
             this.rebuildRows();
             if (!rules.autoApprove && this.automaticDecision) {
                 this.automaticDecision = false;
+                this.automaticNoticeShown = false;
                 this.approved = [];
                 this.skipped.clear();
+                this.ui?.clearToast();
             }
             if (!this.tryAutomatic()) this.render();
         }
@@ -386,13 +412,7 @@ class PlaybackSession {
                     this.finish(false);
                 }
             },
-            resume: () => {
-                this.manualDecision = true;
-                this.automaticDecision = false;
-                this.approved = [];
-                this.skipped.clear();
-                this.finish(!this.playbackStarted);
-            },
+            resume: () => this.cancelSkips(),
             store: async (interval, id) => {
                 if (!this.info || this.ended || !validInterval(interval.start, interval.end, this.duration())) {
                     throw new Error("Video or interval unavailable");
@@ -488,6 +508,7 @@ class PlaybackSession {
             return;
         }
         this.playbackStarted = true;
+        this.showAutomaticNotice();
         this.schedule(true);
     }
 
@@ -532,7 +553,7 @@ class PlaybackSession {
             validInterval(item.start, item.end, video.duration));
         if (!range) return;
         if (now >= range.start) {
-            if (!allowSeek || (video.paused && this.playbackStarted)) return;
+            if (!allowSeek || (video.paused && (this.playbackStarted || this.automaticDecision))) return;
             this.skipped.add(range);
             this.skipDestination = range.end;
             video.currentTime = range.end;
