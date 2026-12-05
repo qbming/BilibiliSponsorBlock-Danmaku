@@ -41,7 +41,7 @@ function waitFor(predicate: () => boolean, label = "condition"): Promise<void> {
 }
 
 function startFixture(useXml = false, initialStorage: Record<string, unknown> = {}, serverRendered = false,
-    missingOnce?: string, earlyNative: [number, string][] = []) {
+    missingOnce?: string, earlyNative: [number, string][] = [], nativeLists?: Record<number, [number, string][]>) {
     const markup = serverRendered ? `<div id="app" data-server-rendered="true">${fixture}</div>` : fixture;
     const dom = new JSDOM(markup, { url: videoUrl, runScripts: "outside-only" });
     const win = dom.window;
@@ -174,6 +174,26 @@ function startFixture(useXml = false, initialStorage: Record<string, unknown> = 
     win.fetch = nativeFetch;
     const nativeUrl = (cid: number, index: number) =>
         `https://api.bilibili.com/x/v2/dm/wbi/web/seg.so?type=1&oid=${cid}&segment_index=${index}`;
+    const openedNativeLists: number[] = [];
+    const nativeTail = new Map<number, () => void>();
+    if (nativeLists) {
+        win.player.auxiliary = {
+            isTabListOpen: () => openedNativeLists.includes(playerPart.cid),
+            openTabList() {
+                const { cid } = playerPart;
+                openedNativeLists.push(cid);
+                const entries = nativeLists[cid] ?? [];
+                const send = (index: number, start: number, end: number, pull = "") => {
+                    nativeEntries = entries.filter(([time]) => time >= start && time < end);
+                    return win.fetch(nativeUrl(cid, index) + pull);
+                };
+                void send(1, 0, 120000, "&pull_mode=1&ps=0&pe=120000");
+                void send(2, 360000, 720000);
+                void send(3, 720000, 1080000);
+                nativeTail.set(cid, () => void send(1, 120000, 360000, "&pull_mode=1&ps=120000&pe=360000"));
+            },
+        };
+    }
     type NativeXhr = XMLHttpRequest & { finish: (address: string, body: ArrayBuffer) => void };
     win.XMLHttpRequest = class extends win.EventTarget {
         status = 0;
@@ -214,6 +234,7 @@ function startFixture(useXml = false, initialStorage: Record<string, unknown> = 
         return { area, input, results: () => [...area.querySelectorAll("li")].map(row => row.textContent) };
     }
     return { win, video, requested, saved, shadow, choose, chrome, marks, otherParts, search, recoveredSegments,
+        openedNativeLists, nativeTail,
         settingsOpened: () => openedSettings,
         nativeFetch(cid: number, index: number, entries: [number, string][]) {
             nativeEntries = entries;
@@ -279,25 +300,48 @@ describe("Packaged extension and playback flow", () => {
         }
     });
 
-    test("retries a missed segment and preserves the search and playback decision during a manual rescan", async () => {
+    test("retries a missed segment before making its comments searchable", async () => {
         const env = startFixture(false, {}, false, "111:2");
         try {
+            env.recoveredSegments.set("111:2", [[450000, "重试后恢复"]]);
             await waitFor(() => Boolean(env.shadow()?.textContent.includes("2:34 → 4:48")));
             expect(env.requested.filter(key => key === "111:2")).toHaveLength(2);
             expect(env.requested).not.toContain("111:xml");
             expect(env.shadow()?.textContent).toContain("已读取 3/3 个分段");
+            expect(env.search("重试后恢复").results()).toEqual(["7:30重试后恢复创建规则"]);
+            expect(env.shadow()?.textContent).not.toContain("补扫弹幕");
+        } finally {
+            env.win.close();
+        }
+    });
+
+    test("automatically waits for both native pulls and reads offscreen comments for each part", async () => {
+        const env = startFixture(true, {}, false, undefined, [], {
+            111: [[125000, "广告 2:05–3:31"], [689000, "第一集列表外的原文"]],
+            222: [[162000, "广告 2:42–3:57"], [683000, "第二集列表外的原文"]],
+        });
+        try {
+            await env.video.play();
+            await waitFor(() => env.openedNativeLists.includes(111) && env.requested.includes("111:xml"));
+            expect(env.video.paused).toBe(true);
+            expect(env.shadow()?.querySelector(".danmaku-search")).toBeFalsy();
+            env.nativeTail.get(111)();
+            await waitFor(() => env.shadow()?.textContent.includes("2:05 → 3:31"));
+            expect(env.shadow()?.textContent).toContain("已读取 3/3 个分段");
+            expect(env.search("列表外").results()).toEqual(["11:29第一集列表外的原文创建规则"]);
             env.choose("完整播放");
-            env.choose("弹幕空降");
-            const { input, results } = env.search("补扫后恢复");
-            expect(results()).toEqual([]);
-            env.recoveredSegments.set("111:2", [[450000, "补扫后恢复"]]);
-            env.choose("补扫弹幕");
-            await waitFor(() => results().length === 1);
-            expect(env.requested).toContain("111:xml");
-            expect(input.value).toBe("补扫后恢复");
-            expect(results()).toEqual(["7:30补扫后恢复创建规则"]);
-            expect(env.video.paused).toBe(false);
-            expect(env.marks("approved")).toHaveLength(0);
+
+            env.win.history.pushState({}, "", "?p=2");
+            env.win.dispatchEvent(new env.win.Event("popstate"));
+            await waitFor(() => env.requested.includes("222:xml"));
+            expect(env.openedNativeLists).toEqual([111]);
+            env.setPlayerPart(2, 222);
+            env.video.dispatchEvent(new env.win.Event("loadedmetadata"));
+            await waitFor(() => env.openedNativeLists.includes(222));
+            env.nativeTail.get(222)();
+            await waitFor(() => env.shadow()?.textContent.includes("2:42 → 3:57"));
+            expect(env.openedNativeLists).toEqual([111, 222]);
+            expect(env.search("列表外").results()).toEqual(["11:23第二集列表外的原文创建规则"]);
         } finally {
             env.win.close();
         }

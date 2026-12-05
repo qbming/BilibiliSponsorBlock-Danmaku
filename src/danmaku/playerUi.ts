@@ -27,7 +27,6 @@ export interface PlayerView {
     active: boolean;
     rows: ReviewRow[];
     searchStatus: string;
-    rescanning: boolean;
 }
 
 interface Actions {
@@ -38,7 +37,6 @@ interface Actions {
     preview: (intervals: Interval[]) => void;
     teach: (item: Danmaku) => void;
     search: (query: string) => { items: Danmaku[]; count: number; matches: number };
-    retry: () => void;
 }
 
 const rowLabels: Record<ReviewRow["kind"], string> = {
@@ -62,7 +60,7 @@ export class PlayerUi {
     private cleanupTitleToast?: () => void;
     private toastTimer?: ReturnType<typeof setTimeout>;
     private searchBox?: ReturnType<PlayerUi["buildSearch"]>;
-    private searchActions?: Pick<Actions, "search" | "teach" | "retry">;
+    private searchActions?: Pick<Actions, "search" | "teach">;
     private dock?: PlayerDock;
     private selected: PlayerTab = "review";
     private enabled = true;
@@ -435,14 +433,13 @@ export class PlayerUi {
         };
         footer.append(apply);
         this.review.replaceChildren(header, body, footer);
-        this.updateSearch(view.searchStatus, view.rescanning);
+        this.updateSearch(view.searchStatus);
         if (focusedSearch) this.searchBox.query.focus();
     }
 
-    updateSearch(status: string, busy: boolean): void {
+    updateSearch(status: string): void {
         if (!this.searchBox) return;
         this.searchBox.status.textContent = status;
-        this.searchBox.retry.disabled = busy;
         this.searchBox.refresh();
     }
 
@@ -457,15 +454,13 @@ export class PlayerUi {
         const empty = element(doc, "p", "status");
         const status = element(doc, "p", "muted");
         status.setAttribute("role", "status");
-        const retry = button(doc, "补扫弹幕", "ghost");
-        retry.onclick = () => this.searchActions?.retry();
         field.append(query);
-        area.append(element(doc, "summary", "", "查找弹幕创建规则"), field, status, retry, empty, list);
+        area.append(element(doc, "summary", "", "查找弹幕创建规则"), field, status, empty, list);
         const refresh = () => {
             if (!area.open || !this.showsReview || !this.searchActions) return;
             const { items, count, matches } = this.searchActions.search(query.value);
-            empty.textContent = !count ? "还没有可搜索的弹幕。可补扫，或打开 B 站弹幕列表。"
-                : !matches && query.value.trim() ? `已读取的 ${count} 条弹幕中没有匹配项。可补扫，或打开 B 站弹幕列表。`
+            empty.textContent = !count ? "还没有可搜索的弹幕。"
+                : !matches && query.value.trim() ? `已读取的 ${count} 条弹幕中没有匹配项。`
                 : !matches ? `已读取 ${count} 条弹幕。输入关键词可搜索当前分 P。`
                 : matches > items.length ? `找到 ${matches} 条，显示前 ${items.length} 条。` : "";
             list.replaceChildren(...items.map(comment => {
@@ -492,7 +487,7 @@ export class PlayerUi {
         };
         query.addEventListener("input", refresh);
         area.addEventListener("toggle", () => observe(this.showsReview));
-        return { area, query, status, retry, refresh, observe };
+        return { area, query, status, refresh, observe };
     }
 
     showSkip(from: number, to: number, undo: () => void, automatic = false): void {

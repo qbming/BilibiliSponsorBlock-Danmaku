@@ -3,7 +3,7 @@ import { getPropertyFromWindow, sourceId } from "../utils/injectedScriptMessageU
 import { mergeDanmaku, sendExtensionRequest, scanDanmaku, SEGMENT_SECONDS, validCid, validVideoId, VideoInfo } from "./api";
 import { Danmaku, detectSuggestions, Interval, mergeIntervals, normalize, sameLanding, validInterval } from "./detect";
 import { pickNativeDanmaku, readDanmakuRows } from "./nativeDanmaku";
-import { maxNativeItems, nativeSegmentMessage, NativeSegment } from "./nativeSegments";
+import { maxNativeItems, nativeFullSegment, NativeLoad, nativeSegmentMessage, NativeSegment } from "./nativeSegments";
 import { PlayerDecorations, TrackMark } from "./playerDecorations";
 import { PlayerTab, PlayerUi, ReviewRow } from "./playerUi";
 import { RuleDraft, ruleEditor } from "./ruleEditor";
@@ -52,6 +52,7 @@ function manifestMatches(route: Route, manifest: Manifest): boolean {
 }
 
 const GRACE_MS = 6500;
+const NATIVE_LOAD_MS = 4800;
 const UNKNOWN_TITLE = "当前视频";
 
 function playerDomIsReady(video: HTMLVideoElement): boolean {
@@ -68,14 +69,13 @@ class PlaybackSession {
     private readonly skipped = new Set<Interval>();
     private readonly undoneAutomatic: Interval[] = [];
     private readonly taught = new Map<string, Danmaku>();
-    private readonly native = new Map<number, { items: Danmaku[]; whole: boolean }>();
+    private readonly native = new Map<number, { items: Danmaku[]; parts: number }>();
     private readonly segments = new Set<number>();
     private video: HTMLVideoElement | null = null;
     private ui: PlayerUi | null = null;
     private rules?: LibraryState;
     private info?: VideoInfo;
     private pending = true;
-    private rescanning = false;
     private items: Danmaku[] = [];
     private indexedItems?: Danmaku[];
     private rows: ReviewRow[] = [];
@@ -132,7 +132,7 @@ class PlaybackSession {
             this.info = await this.resolveVideo();
             if (this.abort.signal.aborted) return;
             this.render();
-            await this.loadDanmaku(false);
+            await this.loadDanmaku();
             if (this.abort.signal.aborted) return;
         } catch {
             if (this.abort.signal.aborted) return;
@@ -153,63 +153,66 @@ class PlaybackSession {
         return this.info ? Math.min(2048, Math.ceil(Math.max(this.info.duration, this.duration()) / SEGMENT_SECONDS)) : 0;
     }
 
-    private async loadDanmaku(supplement: boolean): Promise<void> {
+    private async loadDanmaku(): Promise<void> {
         const { cid } = this.info;
         if (this.info.duration > SEGMENT_SECONDS * 2048) throw new Error("Video exceeds supported length");
-        const [result, legacy, native] = await Promise.all([
-            scanDanmaku(cid, this.totalSegments * SEGMENT_SECONDS, this.abort.signal, supplement),
+        const [result, legacy] = await Promise.all([
+            scanDanmaku(cid, this.totalSegments * SEGMENT_SECONDS, this.abort.signal),
             readLegacyIntervals(this.route.videoId, cid).catch(() => []),
-            getPropertyFromWindow<NativeSegment[]>({
-                sendType: "getNativeDanmakuSegments", responseType: "returnNativeDanmakuSegments",
-            }, cid, 250),
+            this.loadNativeDanmaku(cid),
         ]);
         if (this.abort.signal.aborted) return;
         this.items = mergeDanmaku([...this.items, ...result.items]);
         result.segments.forEach(index => this.segments.add(index));
         this.usedXml ||= result.usedXml;
         this.legacy = legacy;
-        if (Array.isArray(native)) native.slice(0, 32).forEach(batch => this.receiveNative(batch));
         this.indexedItems = undefined;
     }
 
-    private async rescan(): Promise<void> {
-        if (this.pending || this.rescanning || this.ended) return;
-        const hadInfo = Boolean(this.info);
-        this.rescanning = true;
-        this.ui?.updateSearch(this.searchStatus, true);
-        try {
-            this.info = this.info ?? await this.resolveVideo();
-            if (!this.abort.signal.aborted) await this.loadDanmaku(true);
-        } catch {
-            // Keep the current search results and playback selections.
-        } finally {
-            this.rescanning = false;
+    private async loadNativeDanmaku(cid: string): Promise<void> {
+        const deadline = Date.now() + NATIVE_LOAD_MS;
+        let requested = false;
+        const current = () => !this.abort.signal.aborted && this.route.key === getRoute()?.key;
+        while (current() && Date.now() < deadline) {
+            if (!requested) {
+                const reply = await getPropertyFromWindow<NativeLoad>({
+                    sendType: "loadNativeDanmaku", responseType: "returnNativeDanmaku",
+                }, cid, 300);
+                if (!current()) return;
+                if (Array.isArray(reply?.segments)) {
+                    reply.segments.slice(0, this.totalSegments).forEach(batch => this.receiveNative(batch));
+                }
+                if (reply?.state === "unavailable") return;
+                requested = reply?.state === "requested";
+            }
+            if ([...this.native.values()].filter(batch => batch.parts === nativeFullSegment).length >= this.totalSegments) return;
+            await new Promise<void>(resolve => setTimeout(resolve, 160));
         }
-        if (!this.abort.signal.aborted) this.updateSuggestions(!hadInfo);
     }
 
     receiveNative(batch: NativeSegment): void {
         if (this.abort.signal.aborted || !batch || batch.cid !== this.cid || !Number.isInteger(batch.index) ||
             batch.index < 1 || batch.index > this.totalSegments || !Array.isArray(batch.items) ||
             batch.items.length > maxNativeItems) return;
+        const parts = Number.isInteger(batch.parts) && batch.parts >= 0 && batch.parts <= nativeFullSegment ? batch.parts : 0;
         const items = batch.items.filter(item => item && typeof item.text === "string" && item.text.length > 0 &&
-            item.text.length <= 220 && Number.isFinite(item.time) && item.time >= 0 &&
+            item.text.length <= 4096 && Number.isFinite(item.time) && item.time >= 0 &&
             item.time <= this.totalSegments * SEGMENT_SECONDS && (item.id == null || typeof item.id === "string"));
-        if (!items.length) return;
+        if (!items.length && !parts) return;
         const previous = this.native.get(batch.index);
         this.native.set(batch.index, {
-            whole: batch.whole === true || previous?.whole === true,
+            parts: parts | (previous?.parts ?? 0),
             items: mergeDanmaku([...(previous?.items ?? []), ...items]).slice(0, maxNativeItems),
         });
         this.indexedItems = undefined;
-        if (this.pending || this.rescanning || this.nativeUpdate) return;
+        if (this.pending || this.nativeUpdate) return;
         this.nativeUpdate = setTimeout(() => {
             this.nativeUpdate = undefined;
-            if (!this.abort.signal.aborted && !this.rescanning) this.updateSuggestions(false);
+            if (!this.abort.signal.aborted) this.updateSuggestions();
         }, 120);
     }
 
-    private updateSuggestions(forceRender = true): void {
+    private updateSuggestions(): void {
         const before = JSON.stringify(this.rows);
         const preview = this.preview;
         this.rebuildRows();
@@ -217,8 +220,8 @@ class PlaybackSession {
         if (!changed) this.preview = preview;
         if (changed && this.automaticDecision) this.updateAutomaticApproval();
         if (this.tryAutomatic()) return;
-        if (forceRender || changed || this.renderedCoverage !== this.scanCoverage) this.render();
-        else this.ui?.updateSearch(this.searchStatus, false);
+        if (changed || this.renderedCoverage !== this.scanCoverage) this.render();
+        else this.ui?.updateSearch(this.searchStatus);
         this.offerReview();
     }
 
@@ -401,7 +404,7 @@ class PlaybackSession {
     private get readSegments(): number {
         const read = new Set(this.segments);
         for (const [index, segment] of this.native) {
-            if (segment.whole) read.add(index);
+            if (segment.parts === nativeFullSegment) read.add(index);
         }
         return read.size;
     }
@@ -413,8 +416,7 @@ class PlaybackSession {
     }
 
     private get searchStatus(): string {
-        if (this.rescanning) return "正在补扫弹幕…";
-        if (!this.totalSegments) return "暂时无法定位当前分 P，可重试。";
+        if (!this.totalSegments) return "暂时无法定位当前分 P。";
         return `已读取 ${this.readSegments}/${this.totalSegments} 个分段${this.usedXml ? "，已检查备用列表" : ""}。`;
     }
 
@@ -430,7 +432,7 @@ class PlaybackSession {
             validInterval(range.start, range.end, duration)).map(range => ({ ...range, kind: "saved" }));
         const drafts: ReviewRow[] = this.legacy.filter(range => validInterval(range.start, range.end, duration))
             .map(range => ({ ...range, kind: "draft" }));
-        const matches = detectSuggestions(this.searchableItems(), duration, this.rules.rules, this.rules.builtIn).filter(match => {
+        const matches = detectSuggestions(this.itemsWithNativeRows(), duration, this.rules.rules, this.rules.builtIn).filter(match => {
             const manual = saved.find(rule => sameLanding(rule, match) && rule.start < match.end && match.start < rule.end);
             if (!manual) return true;
             if (Math.abs(manual.start - match.start) <= 1) {
@@ -511,9 +513,9 @@ class PlaybackSession {
         this.renderedCoverage = this.scanCoverage;
         const description = this.pending
             ? "正在扫描当前分 P 的弹幕。"
-            : !this.info ? "暂时无法定位当前分 P，可以重新扫描。"
+            : !this.info ? "暂时无法定位当前分 P。"
             : this.renderedCoverage === "partial" ? "仅获取到部分弹幕，建议可能有遗漏。"
-            : this.renderedCoverage === "unavailable" ? "分段弹幕暂时无法读取，可补扫或手动标记区间。"
+            : this.renderedCoverage === "unavailable" ? "分段弹幕暂时无法读取，可以手动标记区间。"
             : this.rows.length ? this.automaticDecision && this.approved.length ? "已自动采用建议区间，可取消本次跳过。"
                 : "请核对弹幕依据与区间。确认后，播放器会在所选区间自动跳过。"
             : "没有发现足够的空降线索。";
@@ -527,7 +529,6 @@ class PlaybackSession {
             active: this.approved.length > 0,
             rows: this.rows.filter(row => validInterval(row.start, row.end, limit)),
             searchStatus: this.searchStatus,
-            rescanning: this.rescanning,
         }, {
             apply: intervals => {
                 if (this.mediaReady && !this.verifying) this.approve(intervals, true);
@@ -551,18 +552,21 @@ class PlaybackSession {
             },
             teach: item => this.showRuleEditor(item),
             search: query => this.search(query),
-            retry: () => void this.rescan(),
         });
         this.syncDecorations();
+    }
+
+    private itemsWithNativeRows(): Danmaku[] {
+        const rows = this.video && this.mediaReady && !this.verifying ? readDanmakuRows(this.video.ownerDocument)
+            .filter(({ row, item }) => this.previousRows.get(row) !== rowKey(item) && item.time >= 0 && item.time <= this.duration())
+            .map(({ item }) => item) : [];
+        return rows.length ? mergeDanmaku([...this.searchableItems(), ...rows]) : this.searchableItems();
     }
 
     private search(query: string): { items: Danmaku[]; count: number; matches: number } {
         const text = normalize(query).slice(0, 100);
         const near = this.video?.currentTime ?? 0;
-        const rows = this.video && this.mediaReady && !this.verifying ? readDanmakuRows(this.video.ownerDocument)
-            .filter(({ row, item }) => this.previousRows.get(row) !== rowKey(item) && item.time >= 0 && item.time <= this.duration())
-            .map(({ item }) => item) : [];
-        const source = rows.length ? mergeDanmaku([...this.searchableItems(), ...rows]) : this.searchableItems();
+        const source = this.itemsWithNativeRows();
         const found = source.filter(item => text ? normalize(item.text).includes(text) : Math.abs(item.time - near) <= 25);
         found.sort((a, b) => a.time - b.time);
         return { items: found.slice(0, 20), count: source.length, matches: found.length };

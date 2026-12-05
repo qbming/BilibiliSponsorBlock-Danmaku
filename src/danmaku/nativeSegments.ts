@@ -4,14 +4,20 @@ import { decodeDanmaku } from "./protobuf";
 
 export const nativeSegmentMessage = "danmakuSegmentAvailable";
 export const maxNativeItems = 10000;
+export const nativeFullSegment = 3;
 const maxBytes = 8 * 1024 * 1024;
 const paths = new Set(["/x/v2/dm/wbi/web/seg.so", "/x/v2/dm/web/seg.so"]);
 
 export interface NativeSegment {
     cid: string;
     index: number;
-    whole: boolean;
+    parts: number;
     items: Danmaku[];
+}
+
+export interface NativeLoad {
+    state: "waiting" | "unavailable" | "requested";
+    segments: NativeSegment[];
 }
 
 type SegmentAddress = Omit<NativeSegment, "items">;
@@ -26,7 +32,13 @@ function segmentAddress(input: string): SegmentAddress | undefined {
         if (url.origin === "https://api.bilibili.com" && paths.has(url.pathname) &&
             url.searchParams.get("type") === "1" && validCid(cid) &&
             Number.isInteger(index) && index >= 1 && index <= 2048) {
-            return { cid, index, whole: url.searchParams.get("pull_mode") !== "1" };
+            // The native player can split the first six minutes into two pulls.
+            let parts = nativeFullSegment;
+            if (url.searchParams.get("pull_mode") === "1") {
+                const span = Number(url.searchParams.get("pe")) - Number(url.searchParams.get("ps"));
+                parts = index === 1 && span === 120000 ? 1 : index === 1 && span === 240000 ? 2 : 0;
+            }
+            return { cid, index, parts };
         }
     } catch {
         // Leave malformed URLs to the caller's original network API.
@@ -35,22 +47,21 @@ function segmentAddress(input: string): SegmentAddress | undefined {
 }
 
 export function observeNativeSegments(publish: (segment: NativeSegment) => void): (cid: string) => NativeSegment[] {
-    const cache = new Map<string, NativeSegment>();
+    const cache = new Map<string, Map<number, NativeSegment>>();
     const collect = (requested: SegmentAddress, url: string, body: ArrayBuffer) => {
         const received = segmentAddress(url);
         if (received?.cid !== requested.cid || received.index !== requested.index || body.byteLength > maxBytes) return;
-        const items = decodeDanmaku(new Uint8Array(body))
-            .filter(item => item.text.length <= 220).slice(0, maxNativeItems);
-        if (!items.length) return;
+        const items = decodeDanmaku(new Uint8Array(body)).slice(0, maxNativeItems);
         const segment = { ...received, items };
-        const key = `${segment.cid}:${segment.index}`;
-        const previous = cache.get(key);
-        cache.delete(key);
-        cache.set(key, previous ? {
-            ...segment, whole: previous.whole || segment.whole,
+        const part = cache.get(segment.cid) ?? new Map<number, NativeSegment>();
+        const previous = part.get(segment.index);
+        part.set(segment.index, previous ? {
+            ...segment, parts: previous.parts | segment.parts,
             items: mergeDanmaku([...previous.items, ...items]).slice(0, maxNativeItems),
         } : segment);
-        if (cache.size > 32) cache.delete(cache.keys().next().value);
+        cache.delete(segment.cid);
+        cache.set(segment.cid, part);
+        if (cache.size > 2) cache.delete(cache.keys().next().value);
         publish(segment);
     };
 
@@ -98,5 +109,5 @@ export function observeNativeSegments(publish: (segment: NativeSegment) => void)
         }
         return result;
     };
-    return cid => [...cache.values()].filter(segment => segment.cid === cid);
+    return cid => [...(cache.get(cid)?.values() ?? [])];
 }

@@ -60,37 +60,36 @@ export function mergeDanmaku(items: Iterable<Danmaku>): Danmaku[] {
     return [...byContent.values()];
 }
 
-export async function scanDanmaku(cid: string, duration: number, signal: AbortSignal, supplement = false): Promise<DanmakuScan> {
+export async function scanDanmaku(cid: string, duration: number, signal: AbortSignal): Promise<DanmakuScan> {
     const indices = Array.from({ length: Math.ceil(duration / SEGMENT_SECONDS) }, (_, index) => index + 1);
     const segments = new Map<number, Danmaku[]>();
 
     const fetchSegments = async (queue: number[]) => {
         let next = 0;
-        let consecutiveFailures = 0;
+        let failures = 0;
         const work = async () => {
-            while (!signal.aborted && next < queue.length && consecutiveFailures < 4) {
+            while (!signal.aborted && next < queue.length && (segments.size > 0 || failures < 4)) {
                 const index = queue[next++];
                 try {
                     const batch = await sendExtensionRequest<Danmaku[]>({ message: "danmaku/segment", cid, index });
                     if (signal.aborted) return;
                     segments.set(index, batch);
-                    consecutiveFailures = 0;
                 } catch {
-                    consecutiveFailures++;
+                    failures++;
                 }
             }
         };
         await Promise.all(Array.from({ length: Math.min(4, queue.length) }, work));
     };
     await fetchSegments(indices);
-    // Try missed ranges once more after a partial response.
-    if (segments.size > 0 && segments.size < indices.length) {
+    // Retry only the missing ranges, including a transient failure of the first batch.
+    if (segments.size < indices.length) {
         await fetchSegments(indices.filter(index => !segments.has(index)));
     }
 
     const items = [...segments.values()].flat();
     let usedXml = false;
-    if (!signal.aborted && (supplement || segments.size < indices.length || !items.length)) {
+    if (!signal.aborted && (segments.size < indices.length || !items.length)) {
         try {
             const xml = await sendExtensionRequest<string>({ message: "danmaku/xml", cid });
             if (!signal.aborted) {
