@@ -53,6 +53,12 @@ function manifestMatches(route: Route, manifest: Manifest): boolean {
 const GRACE_MS = 6500;
 const UNKNOWN_TITLE = "当前视频";
 
+function playerDomIsReady(video: HTMLVideoElement): boolean {
+    // Bilibili can hydrate the server-rendered app after DOMContentLoaded.
+    // The site removes this marker as it takes over the existing DOM.
+    return video.ownerDocument.readyState !== "loading" && !video.closest("[data-server-rendered]");
+}
+
 class PlaybackSession {
     private readonly abort = new AbortController();
     private readonly decoration = new PlayerDecorations();
@@ -128,12 +134,7 @@ class PlaybackSession {
         this.pending = false;
         this.rebuildRows();
         if (this.tryAutomatic()) return;
-        if (this.rows.length && !this.rules?.autoApprove && !this.decided && !this.playbackStarted &&
-            this.mediaReady && this.ui?.isAvailable) {
-            this.offerReview();
-            clearTimeout(this.holding);
-            this.holding = undefined;
-        } else if (this.resumeRequested && (!this.rows.length || this.ui?.isAvailable === false ||
+        if (!this.offerReview() && this.resumeRequested && (!this.rows.length || this.ui?.isAvailable === false ||
             this.rules?.autoApprove && !this.ui?.isEditing)) {
             this.finish(false, false);
             return;
@@ -176,11 +177,11 @@ class PlaybackSession {
             if (!video.paused && video.currentTime > 1 && this.mediaReady) this.playbackStarted = true;
         }
         if (this.previousSrc && video.currentSrc && video.currentSrc !== this.previousSrc) this.mediaReady = true;
-        if (video.ownerDocument.readyState === "loading") return;
+        if (!playerDomIsReady(video)) return;
         this.syncDecorations();
         if (this.ui?.host.ownerDocument === video.ownerDocument) {
             this.ui.attach(video);
-            this.tryAutomatic();
+            if (!this.tryAutomatic()) this.offerReview();
             return;
         }
         const reopened = this.ui?.activeTab;
@@ -213,7 +214,7 @@ class PlaybackSession {
     }
 
     private tryAutomatic(): boolean {
-        if (!this.rules?.autoApprove || !this.video || this.pending || !this.mediaReady || this.verifying ||
+        if (!this.rules?.autoApprove || !this.video || !playerDomIsReady(this.video) || this.pending || !this.mediaReady || this.verifying ||
             this.manualDecision || this.automaticDecision || this.ui?.isEditing) return false;
         const ranges = this.rows.filter(row => row.kind !== "draft" && validInterval(row.start, row.end, this.duration()));
         if (!ranges.length) return false;
@@ -222,11 +223,13 @@ class PlaybackSession {
         return true;
     }
 
-    private offerReview(): void {
-        if (this.rules?.enabled !== false && !this.rules?.autoApprove && this.mediaReady &&
-            this.rows.length && !this.decided && !this.playbackStarted && this.ui?.isAvailable && !this.ui.isOpen) {
-            this.ui.openTab("review");
-        }
+    private offerReview(): boolean {
+        if (this.rules?.enabled === false || this.rules?.autoApprove || !this.mediaReady || !this.rows.length ||
+            this.decided || this.playbackStarted || !this.ui?.isAvailable) return false;
+        if (!this.ui.isOpen) this.ui.openTab("review");
+        clearTimeout(this.holding);
+        this.holding = undefined;
+        return true;
     }
 
     private approve(intervals: Interval[], manual: boolean): void {
@@ -239,7 +242,7 @@ class PlaybackSession {
     }
 
     private syncDecorations(): void {
-        if (!this.video || this.video.ownerDocument.readyState === "loading") return;
+        if (!this.video || !playerDomIsReady(this.video)) return;
         let marks: TrackMark[] = [];
         if (this.rules?.enabled !== false && this.mediaReady && !this.verifying) {
             if (this.approved.length) {

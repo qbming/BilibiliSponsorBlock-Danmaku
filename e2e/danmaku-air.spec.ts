@@ -7,11 +7,17 @@ const videoUrl = "https://www.bilibili.com/video/BV1xx411c7mD/";
 const mediaPath = "/__danmaku-test__/playback.webm";
 const fixture = `
 <!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>弹幕测试视频</title>
+<style>
+    .bpx-player-control-bottom { --bpx-control-line-height: 22px; height: 35px; display: flex; background: #18191c; }
+    .bpx-player-control-bottom-right { display: flex; }
+    .bpx-player-ctrl-btn { height: 22px; line-height: 22px; }
+</style>
 <body><h1>弹幕测试视频</h1><main style="display:flex;gap:12px">
 <div id="bilibili-player" style="flex:0 0 860px"><div class="bpx-player-container">
 <div class="bpx-player-video-area" style="width:100%;height:470px;background:#101116;position:relative">
 <video width="860" height="470" muted preload="auto"></video></div>
-<div class="bpx-player-control-bottom-right" style="background:#18191c"></div>
+<div class="bpx-player-control-bottom"><div class="bpx-player-control-bottom-right">
+<button class="bpx-player-ctrl-btn" type="button">720P</button></div></div>
 </div></div><aside id="danmukuBox" style="flex:0 0 300px"></aside></main>
 <script>
     const video = document.querySelector("video");
@@ -143,7 +149,12 @@ async function expectPlaybackTime(video: Locator, time: number): Promise<void> {
 test("holds autoplay, reviews a skip, honors manual seeking and can undo", async () => {
     const video = await openPlayer();
     await expect(page.locator("#danmukuBox").getByRole("heading", { name: "播放前确认跳过区间" })).toBeVisible();
-    await expect(page.locator(".bpx-player-control-bottom-right").getByRole("button", { name: "弹幕空降", exact: true })).toBeVisible();
+    const controls = page.locator(".bpx-player-control-bottom-right");
+    const trigger = controls.getByRole("button", { name: "弹幕空降", exact: true });
+    await expect(trigger).toBeVisible();
+    const triggerBox = await trigger.boundingBox();
+    const nativeBox = await controls.getByRole("button", { name: "720P", exact: true }).boundingBox();
+    expect(Math.abs(triggerBox.y + triggerBox.height / 2 - nativeBox.y - nativeBox.height / 2)).toBeLessThan(1);
     await expect(video).toHaveAttribute("data-play-events", "1");
     await expect(video).toHaveAttribute("data-pause-events", "1");
     await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(true);

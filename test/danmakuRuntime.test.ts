@@ -10,7 +10,7 @@ const fixture = `<header id="bili-header"><nav class="bili-header__bar">B 站导
     <div id="bilibili-player"><div class="bpx-player-container">
     <div class="bpx-player-video-area"><video></video><div class="bili-danmaku-x-dm bili-danmaku-x-show">612号电梯直达</div></div>
     <div class="bpx-player-control-wrap"><div class="bpx-player-progress"></div>
-    <div class="bpx-player-control-bottom-right"></div></div></div></div>
+    <div class="bpx-player-control-bottom"><div class="bpx-player-control-bottom-right"></div></div></div></div></div>
     <aside id="danmukuBox"><div class="danmaku-info-row"><time class="danmaku-info-time">9:10</time>
     <span class="danmaku-info-danmaku" title="片场见">片场…</span></div></aside>`;
 
@@ -38,9 +38,13 @@ function waitFor(predicate: () => boolean, label = "condition"): Promise<void> {
     });
 }
 
-function startFixture(useXml = false, initialStorage: Record<string, unknown> = {}) {
-    const dom = new JSDOM(fixture, { url: videoUrl, runScripts: "outside-only" });
+function startFixture(useXml = false, initialStorage: Record<string, unknown> = {}, serverRendered = false) {
+    const markup = serverRendered ? `<div id="app" data-server-rendered="true">${fixture}</div>` : fixture;
+    const dom = new JSDOM(markup, { url: videoUrl, runScripts: "outside-only" });
     const win = dom.window;
+    const style = win.document.createElement("style");
+    style.textContent = readFileSync("dist/danmaku/decorations.css", "utf8");
+    win.document.head.append(style);
     const saved: Record<string, unknown> = { ...initialStorage };
     let openedSettings = 0;
     const requested: string[] = [];
@@ -166,6 +170,30 @@ function startFixture(useXml = false, initialStorage: Record<string, unknown> = 
 }
 
 describe("Packaged extension and playback flow", () => {
+    test("leaves the server-rendered app intact until the site takes over its DOM", async () => {
+        const env = startFixture(false, {}, true);
+        try {
+            const doc = env.win.document;
+            const app = doc.querySelector("#app");
+            const nativeMarkup = app.innerHTML;
+            await env.video.play();
+            await waitFor(() => doc.readyState === "complete" && env.requested.includes("111:3"));
+            env.win.dispatchEvent(new env.win.Event("popstate"));
+            expect(app.innerHTML).toBe(nativeMarkup);
+            expect(env.video.paused).toBe(true);
+
+            app.removeAttribute("data-server-rendered");
+            await waitFor(() => Boolean(env.shadow()?.textContent.includes("2:34 → 4:48")));
+            expect(app.querySelector(".bpx-player-control-bottom-right .danmaku-air-trigger")).toBeTruthy();
+            expect(env.marks("candidate")).toHaveLength(2);
+            expect(app.querySelector(".bili-header__bar")?.textContent).toBe("B 站导航");
+            env.choose(/^按所选跳过/);
+            expect(env.video.paused).toBe(false);
+        } finally {
+            env.win.close();
+        }
+    });
+
     test("scans all blocks, waits for active consent, applies a selected interval, and can undo it", async () => {
         const env = startFixture();
         try {
@@ -280,6 +308,7 @@ describe("Packaged extension and playback flow", () => {
             const control = doc.querySelector(".bpx-player-control-bottom-right .danmaku-air-trigger");
             expect(control.textContent).toBe("弹幕空降");
             expect(control.classList.contains("bpx-player-ctrl-btn")).toBe(true);
+            expect(env.win.getComputedStyle(control).alignSelf).toBe("flex-start");
             expect(doc.querySelectorAll(".danmaku-air-trigger")).toHaveLength(1);
             expect(doc.querySelector("[data-danmaku-air], .danmaku-air-under-player")).toBeNull();
             expect(doc.querySelector("#bili-header").innerHTML).toBe('<nav class="bili-header__bar">B 站导航</nav>');

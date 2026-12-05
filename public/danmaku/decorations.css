@@ -43,6 +43,13 @@ button.danmaku-air-trigger {
     white-space: nowrap;
     font: 500 12px/1.2 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
 }
+.bpx-player-control-bottom :is(.bpx-player-control-bottom-left, .bpx-player-control-bottom-right) > button.danmaku-air-trigger.bpx-player-ctrl-btn {
+    /* The toolbar includes space below the native row of text and icons. */
+    align-self: flex-start;
+    height: var(--bpx-control-line-height, 22px);
+    min-width: max-content;
+    width: auto;
+}
 button.danmaku-air-trigger:hover,
 button.danmaku-air-trigger[aria-expanded="true"] {
     background: #087da7;
