@@ -74,7 +74,7 @@ export function mountRuleSettings(root: HTMLElement): () => void {
     intervals.id = "intervals";
     episodes.append(intervals);
 
-    const sharing = card("导出默认规则", "选择要分享的规则，下载后可放入 GitHub 仓库。");
+    const sharing = card("导出默认规则", "下载文件会保留内置识别词，并包含你选中的规则。");
     const exportRules = checkbox("暗号规则", "");
     exportRules.input.checked = true;
     const exportIntervals = checkbox("本集区间（含视频标题和 CID）", "");

@@ -104,6 +104,9 @@ class PlaybackSession {
 
     get cid(): string | undefined { return this.info?.cid; }
     get activeTab(): PlayerTab | undefined { return this.ui?.activeTab; }
+    get shouldVerifyMedia(): boolean {
+        return this.rules?.enabled !== false && Boolean(this.cid) && (this.route.manifestOnly || !this.mediaReady);
+    }
 
     async start(): Promise<void> {
         try {
@@ -153,11 +156,14 @@ class PlaybackSession {
         const until = Date.now() + GRACE_MS;
         let manifest = this.preferred;
         while (Date.now() < until && !this.abort.signal.aborted) {
-            const duration = this.video?.duration;
-            if (this.mediaReady && Number.isFinite(duration) && duration > 0) {
+            const video = this.video;
+            const duration = video?.duration;
+            if (video?.readyState >= HTMLMediaElement.HAVE_METADATA && Number.isFinite(duration) && duration > 0) {
                 if (this.route.cid) return { cid: this.route.cid, duration, title: document.title };
                 manifest = manifest ?? await readManifest();
-                if (validCid(manifest?.cid) && manifestMatches(this.route, manifest)) {
+                if (this.abort.signal.aborted) break;
+                if (video === this.video && validCid(manifest?.cid) && manifestMatches(this.route, manifest)) {
+                    this.confirmMedia(video);
                     return { cid: manifest.cid, duration, title: document.title };
                 }
                 manifest = undefined;
@@ -176,7 +182,9 @@ class PlaybackSession {
             if (video !== this.previousVideo) this.mediaReady = true;
             if (!video.paused && video.currentTime > 1 && this.mediaReady) this.playbackStarted = true;
         }
-        if (this.previousSrc && video.currentSrc && video.currentSrc !== this.previousSrc) this.mediaReady = true;
+        if (!this.mediaReady && this.previousSrc && video.currentSrc && video.currentSrc !== this.previousSrc) {
+            this.confirmMedia(video);
+        }
         if (!playerDomIsReady(video)) return;
         this.syncDecorations();
         if (this.ui?.host.ownerDocument === video.ownerDocument) {
@@ -201,15 +209,18 @@ class PlaybackSession {
             this.syncDecorations();
             return;
         }
-        this.mediaReady = true;
-        if (!this.tryAutomatic()) this.offerReview();
-        this.syncDecorations();
+        if (event === "loadedmetadata" && !this.verifying) this.confirmMedia(video);
     }
 
     confirmMedia(video: HTMLVideoElement): void {
-        if (video !== this.video || !this.verifying || video.readyState < HTMLMediaElement.HAVE_METADATA) return;
+        if (video !== this.video || video.readyState < HTMLMediaElement.HAVE_METADATA || this.mediaReady && !this.verifying) return;
+        const newlyReady = !this.mediaReady;
+        this.mediaReady = true;
         this.verifying = false;
-        if (!this.tryAutomatic()) this.schedule(true);
+        if (this.tryAutomatic()) return;
+        // Some part changes reuse a playing media element and emit no new play event.
+        if (newlyReady && !video.paused) this.onPlay(video);
+        if (!this.offerReview()) this.schedule(true);
         this.syncDecorations();
     }
 
@@ -571,6 +582,7 @@ function createSession(route: Route, previous: HTMLVideoElement | null, manifest
     const previousSrc = previous ? lastMediaSrc : undefined;
     session?.destroy();
     session = new PlaybackSession(route, previous, previousSrc, () => createSession(route, null, undefined, true), manifest, ongoing);
+    nextManifestCheck = 0;
     if (bound) session.attach(bound);
     if (reopen) void session.open(reopen);
     void session.start();
@@ -597,15 +609,14 @@ function refresh(): void {
 
 async function verifyManifest(video: HTMLVideoElement): Promise<void> {
     const current = session;
-    if (!current?.route.manifestOnly || !current.cid || readingManifest || Date.now() < nextManifestCheck) return;
+    if (!current?.shouldVerifyMedia || readingManifest || Date.now() < nextManifestCheck) return;
     readingManifest = true;
     nextManifestCheck = Date.now() + 1000;
     try {
         const manifest = await readManifest();
-        if (session === current && video === bound && validCid(manifest?.cid) && manifestMatches(current.route, manifest)) {
-            if (manifest.cid !== current.cid) createSession(current.route, null, manifest);
-            else current.confirmMedia(video);
-        }
+        if (session !== current || video !== bound || getRoute()?.key !== current.route.key || !validCid(manifest?.cid)) return;
+        if (manifest.cid === current.cid) current.confirmMedia(video);
+        else if (current.route.manifestOnly && manifestMatches(current.route, manifest)) createSession(current.route, null, manifest);
     } finally {
         readingManifest = false;
     }

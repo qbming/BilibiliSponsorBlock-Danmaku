@@ -1,6 +1,6 @@
 import * as packagedDefaults from "../../public/danmaku/default-rules.json";
 import { validCid } from "./api";
-import { HintRule, HintTemplate, Interval, normalize, validInterval } from "./detect";
+import { builtInRules, HintRule, HintTemplate, Interval, normalize, validInterval } from "./detect";
 
 const hintPrefix = "danmakuHint:";
 const intervalPrefix = "danmakuInterval:";
@@ -117,7 +117,7 @@ export function exportDefaultRules(state: LibraryState, includeRules: boolean, i
     })) : [];
     const intervals = includeIntervals ? state.intervals.map(({ id, cid, title, start, end }) =>
         ({ id, cid, title, start, end })) : [];
-    return JSON.stringify({ version: 1, rules, intervals }, null, 4) + "\n";
+    return JSON.stringify({ version: 1, builtIn: builtInRules, rules, intervals }, null, 4) + "\n";
 }
 
 export async function readLegacyIntervals(videoId: string, cid: string): Promise<Interval[]> {

@@ -2,6 +2,7 @@ import { describe, expect, test } from "@jest/globals";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
+import * as packagedRules from "../public/danmaku/default-rules.json";
 
 const { JSDOM } = require("jsdom");
 const videoUrl = "https://www.bilibili.com/video/BV1xx411c7mD/";
@@ -47,6 +48,7 @@ function startFixture(useXml = false, initialStorage: Record<string, unknown> = 
     win.document.head.append(style);
     const saved: Record<string, unknown> = { ...initialStorage };
     let openedSettings = 0;
+    const otherParts = new Map<string, [number, string][]>();
     const requested: string[] = [];
     const storageChanges = new Set<(changes: Record<string, { newValue: unknown }>, area: string) => void>();
     const messageListeners = new Set<(request, sender, reply) => boolean>();
@@ -102,10 +104,11 @@ function startFixture(useXml = false, initialStorage: Record<string, unknown> = 
             return new Response(xml);
         }
         if (useXml) return new Response(null, { status: 502 });
-        if (cid !== "111" || index === "2") return new Response(new Uint8Array(0));
-        const entries: [number, string][] = index === "1" ?
-            [[154000, "449国道施工完毕通车"], [154000, "4点47"], [158000, "448号航班即将起飞！"], [195000, "坐地铁 612"]] :
-            [[735000, "广告 12:10–12:40"]];
+        const entries: [number, string][] = cid !== "111" ? (index === "1" ? otherParts.get(cid) ?? [] : []) :
+            index === "1" ?
+            [[100000, "空降7:20"], [101000, "跳过7:20"], [154000, "449国道施工完毕通车"],
+                [154000, "4点47"], [158000, "448号航班即将起飞！"], [195000, "坐地铁 612"]] :
+            index === "3" ? [[735000, "广告 12:10–12:40"]] : [];
         return new Response(Uint8Array.from(protobuf(entries)).buffer);
     };
 
@@ -137,7 +140,7 @@ function startFixture(useXml = false, initialStorage: Record<string, unknown> = 
             get: () => time,
             set: value => { time = value; video.dispatchEvent(new win.Event("seeking")); },
         },
-        currentSrc: { get: () => "fixture:" + win.location.search },
+        currentSrc: { get: () => "fixture:reused-source" },
     });
     video.play = async () => {
         if (paused) {
@@ -152,6 +155,12 @@ function startFixture(useXml = false, initialStorage: Record<string, unknown> = 
             video.dispatchEvent(new win.Event("pause"));
         }
     };
+    let playerPart = { p: 1, cid: 111 };
+    win.player = { getManifest: () => ({ ...playerPart, bvid: "BV1xx411c7mD" }) };
+    win.postMessage = data => {
+        queueMicrotask(() => win.dispatchEvent(new win.MessageEvent("message", { data, source: win })));
+    };
+    win.eval(readFileSync("dist/js/document.js", "utf8"));
     win.eval(readFileSync("dist/js/content.js", "utf8"));
     const shadow = () => win.document.querySelector("[data-danmaku-air]")?.shadowRoot as ShadowRoot | undefined;
     const choose = (label: string | RegExp) => {
@@ -163,7 +172,8 @@ function startFixture(useXml = false, initialStorage: Record<string, unknown> = 
         target.click();
     };
     const marks = (state: string) => win.document.querySelectorAll(`.danmaku-air-track [data-state="${state}"]`);
-    return { win, video, requested, saved, shadow, choose, chrome, marks, settingsOpened: () => openedSettings,
+    return { win, video, requested, saved, shadow, choose, chrome, marks, otherParts, settingsOpened: () => openedSettings,
+        setPlayerPart(p: number, cid: number) { playerPart = { p, cid }; },
         advancePlayback(to: number) { time = to; video.dispatchEvent(new win.Event("timeupdate")); },
         placeSidebarBelow() { sideBySide = false; win.dispatchEvent(new win.Event("popstate")); },
     };
@@ -249,6 +259,36 @@ describe("Packaged extension and playback flow", () => {
             expect(env.win.document.querySelectorAll(".danmaku-air-trigger")).toHaveLength(1);
             env.chrome.storage.local.set({ danmakuEnabled: true });
             await waitFor(() => env.requested.filter(url => url === "222:3").length === 2, "re-enabled player");
+        } finally {
+            env.win.close();
+        }
+    });
+
+    test.each(["before", "after"])("offers the new part when its CID changes %s navigation on reused media", async order => {
+        const env = startFixture();
+        try {
+            env.otherParts.set("222", [[306000, "广告 5:08–5:55"]]);
+            await waitFor(() => Boolean(env.shadow()?.textContent.includes("2:34 → 4:48")));
+            env.choose("完整播放");
+            expect(env.video.paused).toBe(false);
+
+            if (order === "before") env.setPlayerPart(2, 222);
+            env.win.history.pushState({}, "", "?p=2");
+            await waitFor(() => env.requested.includes("222:3"), "second part scan");
+            if (order === "after") {
+                expect(env.shadow()).toBeUndefined();
+                expect(env.video.paused).toBe(false);
+                env.setPlayerPart(2, 222);
+            }
+
+            await waitFor(() => Boolean(env.shadow()?.textContent.includes("5:08 → 5:55")), "second part review");
+            expect(env.video.paused).toBe(true);
+            expect(env.shadow().textContent).not.toContain("2:34 → 4:48");
+            expect(env.marks("candidate")).toHaveLength(1);
+            env.choose(/^按所选跳过/);
+            expect(env.video.paused).toBe(false);
+            env.advancePlayback(309);
+            expect(env.video.currentTime).toBe(355);
         } finally {
             env.win.close();
         }
@@ -352,6 +392,7 @@ describe("Packaged extension and playback flow", () => {
             expect(filename).toBe("default-rules.json");
             expect(JSON.parse(await content)).toEqual({
                 version: 1,
+                builtIn: packagedRules.builtIn,
                 rules: [{ id: "a", keyword: "地铁", format: "compact" }],
                 intervals: [],
             });
@@ -361,6 +402,7 @@ describe("Packaged extension and playback flow", () => {
             env.choose("下载 default-rules.json");
             expect(JSON.parse(await content)).toEqual({
                 version: 1,
+                builtIn: packagedRules.builtIn,
                 rules: [],
                 intervals: [{ id: "b", cid: "111", title: "选段", start: 12, end: 24 }],
             });

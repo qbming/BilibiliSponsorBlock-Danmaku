@@ -30,6 +30,8 @@
 
 扩展从 B 站获取当前分 P 的公开弹幕。设置、暗号和本集区间保存在浏览器本地，无需云端规则库。「设置」支持编辑、删除和导出选中的规则。
 
+[default-rules.json](public/danmaku/default-rules.json) 集中配置内置识别词（`builtIn`）、默认暗号（`rules`）和本集区间（`intervals`）。「空降」「跳过」等词在 `builtIn.navigation` 中。可直接编辑词组后重新构建。「导出默认规则」会在同一份文件中保留内置识别词。
+
 ## 源码构建
 
 需要 Node.js 20+。

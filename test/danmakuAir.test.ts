@@ -1,4 +1,5 @@
-import { describe, expect, test } from "@jest/globals";
+import { describe, expect, jest, test } from "@jest/globals";
+import * as packagedRules from "../public/danmaku/default-rules.json";
 import { detectSuggestions, learnFromDanmaku, mergeIntervals, teachKeyword } from "../src/danmaku/detect";
 import { decodeDanmaku } from "../src/danmaku/protobuf";
 import { exportDefaultRules, mergeRuleStorage, parseDefaultRules } from "../src/danmaku/storage";
@@ -24,7 +25,24 @@ describe("Packaged default rules", () => {
         });
         expect(customized.rules).toEqual([{ ...exported.rules[0], keyword: "列车" }]);
         expect(JSON.parse(exportDefaultRules(customized, true, true))).toEqual({
-            version: 1, intervals: exported.intervals, rules: customized.rules,
+            version: 1, builtIn: packagedRules.builtIn, intervals: exported.intervals, rules: customized.rules,
+        });
+    });
+
+    test("takes the built-in trigger words from the same configuration file", () => {
+        jest.isolateModules(() => {
+            jest.doMock("../public/danmaku/default-rules.json", () => ({
+                ...packagedRules, builtIn: { ...packagedRules.builtIn, navigation: ["定位"] },
+            }));
+            try {
+                const isolated = jest.requireActual<typeof import("../src/danmaku/detect")>("../src/danmaku/detect");
+                const supporting = { time: 136, text: "321号航班" };
+                expect(isolated.detectSuggestions([{ time: 135, text: "空降3:21" }, supporting], 360)).toEqual([]);
+                expect(isolated.detectSuggestions([{ time: 135, text: "定位3:21" }, supporting], 360))
+                    .toEqual([expect.objectContaining({ start: 135, end: 201, count: 2 })]);
+            } finally {
+                jest.dontMock("../public/danmaku/default-rules.json");
+            }
         });
     });
 });
@@ -64,6 +82,35 @@ describe("B站弹幕空降", () => {
             { time: 10, text: "448号航班" }, { time: 11, text: "448号航班" },
             { time: 100, text: "快递到了 448" }, { time: 110, text: "4:48" },
         ], 600)).toEqual([]);
+    });
+
+    test("does not turn generic navigation and conversational times into ad skips", () => {
+        const comments = [
+            { time: 131, text: "空降3:21" },
+            { time: 132, text: "跳过 3:21" },
+            { time: 133, text: "空降321！" },
+            { time: 134, text: "从2:15跳到3:21" },
+            { time: 135, text: "空降成功，3:21这段最好笑" },
+            { time: 136, text: "跳过3:21这段还怎么看剧情" },
+        ];
+        expect(detectSuggestions(comments, 360)).toEqual([]);
+        expect(detectSuggestions([comments[0], comments[4], comments[5]], 360)).toEqual([]);
+    });
+
+    test("can use a navigation cue alongside other evidence or an explicitly taught rule", () => {
+        const cue = { time: 135, text: "空降 3:21" };
+        const compactCue = { time: 135, text: "空降321" };
+        const other = { time: 136, text: "321号航班即将起飞" };
+        for (const item of [cue, compactCue]) {
+            expect(detectSuggestions([item, other], 360))
+                .toEqual([expect.objectContaining({ start: 135, end: 201, count: 2 })]);
+        }
+        expect(detectSuggestions([cue], 360, [{ id: "taught", keyword: "空降", format: "explicit", position: "before" }]))
+            .toEqual([expect.objectContaining({ start: 135, end: 201, count: 1 })]);
+        expect(detectSuggestions([{ time: 135, text: "跳过广告到3:21" }], 360))
+            .toEqual([expect.objectContaining({ start: 135, end: 201, count: 1 })]);
+        expect(detectSuggestions([{ time: 135, text: "2:15–3:21是广告" }], 360))
+            .toEqual([expect.objectContaining({ start: 135, end: 201, kind: "explicit" })]);
     });
 
     test("prefers corroborated evidence to an earlier single cue for the same landing", () => {
