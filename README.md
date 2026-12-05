@@ -80,27 +80,6 @@ npm run build:chrome
 
 新版逻辑在 `src/danmaku/`，界面资源在 `public/danmaku/`。改版复用了原项目的播放器容器识别和时间格式化功能，源码也保留了原版模块和历史测试，便于比对。构建弹幕版无需配置 SponsorBlock 服务端。
 
-## 发布到 GitHub
-
-1. 在 GitHub 创建公开仓库，将解压后的源码目录推送到默认分支。保留 `LICENSE`、`README.md` 和 `docs/images/`，让仓库首页可以显示插图及许可。
-2. 在仓库的 **Releases** 点 **Draft a new release**。为当前源码选择版本标签，例如 `v0.20.0`，并填写发布标题和说明。
-3. 将预先构建的 **`BilibiliSponsorBlock-Danmaku-Chromium.zip`** 上传到 Release 草稿的附件区，确认后发布。自行打包时，将 `dist/` 的**内容**压缩为该文件名，保证 ZIP 解压后能够直接看到 `manifest.json`。
-4. 将发布页地址发给用户。用于分享最新版的链接是在仓库地址后加 `/releases/latest`。如果希望保持最新版的直链可用，每次发布都使用相同的安装包文件名。
-
-<details>
-<summary>第一次用 Git 推送源码</summary>
-
-在 GitHub 创建空仓库，保留源码目录里的 README 和许可证。打开终端，进入解压后的 `BilibiliSponsorBlock-Danmaku` 源码目录。把下面的仓库地址换成你自己的，再执行。
-
-```sh
-git init -b main
-git add .
-git commit -m "Add Bilibili SponsorBlock danmaku edition"
-git remote add origin https://github.com/YOUR-ACCOUNT/YOUR-REPO.git
-git push -u origin main
-```
-
-</details>
 
 如果保留了上游的 **Upload Release Build** 工作流，且计划只手动附加 Chromium 包，可以在仓库的 Actions 页面禁用该工作流，避免在这个 Release 中出现其他平台的构建附件。
 
