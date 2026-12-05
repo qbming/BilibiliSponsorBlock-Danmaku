@@ -1,3 +1,4 @@
+import * as packagedDefaults from "../../public/danmaku/default-rules.json";
 import { validCid } from "./api";
 import { HintRule, HintTemplate, Interval, normalize, validInterval } from "./detect";
 
@@ -64,15 +65,59 @@ function isLocalInterval(value: unknown): value is LocalInterval {
         validInterval(rule.start, rule.end, Infinity));
 }
 
-export async function readRules(): Promise<LibraryState> {
-    const stored = await getStorage();
-    const rules: HintRule[] = [];
-    const intervals: LocalInterval[] = [];
+interface DefaultRules {
+    version: 1;
+    rules: HintRule[];
+    intervals: LocalInterval[];
+}
+
+export function parseDefaultRules(value: unknown): DefaultRules {
+    const config = value as Partial<DefaultRules>;
+    return {
+        version: 1,
+        rules: config?.version === 1 && Array.isArray(config.rules) ? config.rules.filter(isHintRule) : [],
+        intervals: config?.version === 1 && Array.isArray(config.intervals) ? config.intervals.filter(isLocalInterval) : [],
+    };
+}
+
+const defaults = parseDefaultRules(packagedDefaults);
+const sharedRules = new Map(defaults.rules.map(rule => [rule.id, rule]));
+const sharedIntervals = new Map(defaults.intervals.map(interval => [interval.id, interval]));
+
+export function mergeRuleStorage(base: DefaultRules, stored: Record<string, unknown>): LibraryState {
+    const rules = new Map(base.rules.map(rule => [rule.id, rule]));
+    const intervals = new Map(base.intervals.map(interval => [interval.id, interval]));
     for (const [key, value] of Object.entries(stored)) {
-        if (isHintRule(value) && key === hintPrefix + value.id) rules.push(value);
-        if (isLocalInterval(value) && key === intervalPrefix + value.id) intervals.push(value);
+        if (key.startsWith(hintPrefix)) {
+            const id = key.slice(hintPrefix.length);
+            if (value === false) rules.delete(id);
+            else if (isHintRule(value) && value.id === id) rules.set(id, value);
+        }
+        if (key.startsWith(intervalPrefix)) {
+            const id = key.slice(intervalPrefix.length);
+            if (value === false) intervals.delete(id);
+            else if (isLocalInterval(value) && value.id === id) intervals.set(id, value);
+        }
     }
-    return { enabled: stored[enabledKey] !== false, autoApprove: stored[autoApproveKey] === true, rules, intervals };
+    return {
+        enabled: stored[enabledKey] !== false,
+        autoApprove: stored[autoApproveKey] === true,
+        rules: [...rules.values()],
+        intervals: [...intervals.values()],
+    };
+}
+
+export async function readRules(): Promise<LibraryState> {
+    return mergeRuleStorage(defaults, await getStorage());
+}
+
+export function exportDefaultRules(state: LibraryState, includeRules: boolean, includeIntervals: boolean): string {
+    const rules = includeRules ? state.rules.map(({ id, keyword, format, position }) => ({
+        id, keyword, format, ...(position ? { position } : {}),
+    })) : [];
+    const intervals = includeIntervals ? state.intervals.map(({ id, cid, title, start, end }) =>
+        ({ id, cid, title, start, end })) : [];
+    return JSON.stringify({ version: 1, rules, intervals }, null, 4) + "\n";
 }
 
 export async function readLegacyIntervals(videoId: string, cid: string): Promise<Interval[]> {
@@ -107,7 +152,8 @@ export function saveHintRule(keyword: string, format: HintRule["format"], id: st
 }
 
 export function deleteHintRule(id: string): Promise<void> {
-    return remove(hintPrefix + id);
+    const key = hintPrefix + id;
+    return sharedRules.has(id) ? setStorage({ [key]: false }) : remove(key);
 }
 
 export function saveInterval(cid: string, title: string, range: Interval, id: string = crypto.randomUUID()): Promise<string> {
@@ -117,7 +163,8 @@ export function saveInterval(cid: string, title: string, range: Interval, id: st
 }
 
 export function deleteInterval(id: string): Promise<void> {
-    return remove(intervalPrefix + id);
+    const key = intervalPrefix + id;
+    return sharedIntervals.has(id) ? setStorage({ [key]: false }) : remove(key);
 }
 
 /** Save the episode interval and reusable hint in one local-storage write. */

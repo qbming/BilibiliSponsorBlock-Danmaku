@@ -21,34 +21,48 @@
 .danmaku-air-track > [data-state="approved"] { background: #13b8f2; }
 .danmaku-air-track > [data-state="skipped"] { background: #53d29c; }
 
-button.danmaku-air-settings {
+button.danmaku-air-trigger {
     display: inline-flex;
     flex: 0 0 auto;
     align-items: center;
-    justify-content: center;
-    min-width: 28px;
+    gap: 4px;
     min-height: 26px;
-    padding: 3px;
+    padding: 4px 7px;
     border: 0;
     border-radius: 5px;
     background: transparent;
     color: #fff;
     cursor: pointer;
-    line-height: 1;
-    font: inherit;
+    white-space: nowrap;
+    font: 500 12px/1.2 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
 }
-button.danmaku-air-settings:hover,
-button.danmaku-air-settings:focus-visible {
+button.danmaku-air-trigger:hover,
+button.danmaku-air-trigger[aria-expanded="true"] {
     background: #087da7;
+    color: #fff;
 }
-button.danmaku-air-settings:focus-visible { outline: 2px solid #82dfff; outline-offset: -1px; }
-button.danmaku-air-settings.danmaku-air-settings-fallback {
-    position: absolute;
-    top: 12px;
-    left: 12px;
-    z-index: 54;
-    background: rgba(24, 25, 28, .8);
-    border: 1px solid rgba(255, 255, 255, .23);
-    pointer-events: auto;
+button.danmaku-air-trigger:focus-visible { outline: 2px solid #00aeec; outline-offset: 1px; }
+button.danmaku-air-trigger[data-loading="true"]::after,
+button.danmaku-air-trigger[data-suggestions="true"]::after {
+    content: "";
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: #00aeec;
 }
-button.danmaku-air-settings svg { width: 18px; height: 18px; display: block; }
+button.danmaku-air-trigger[data-loading="true"]::after { background: #adb7bf; }
+.danmaku-air-under-player {
+    clear: both;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+}
+.danmaku-air-under-player > .danmaku-air-trigger {
+    background: #18191c;
+    margin-block: 6px;
+}
+.danmaku-air-under-player > [data-danmaku-air] {
+    flex: 0 1 388px;
+    min-width: 0;
+    width: 100%;
+}

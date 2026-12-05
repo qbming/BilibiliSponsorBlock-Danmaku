@@ -29,7 +29,7 @@ function getMatch(items: Danmaku[], text: string, near: number, timeWindow: numb
 export function pickNativeDanmaku(event: MouseEvent, video: HTMLVideoElement, items: Danmaku[]): Danmaku | null {
     const surface = getPlayerSurface(video);
     const target = (event.target as Node)?.nodeType === 1 ? event.target as Element : null;
-    if (!target || target.closest("[data-danmaku-air], .danmaku-air-settings")) return null;
+    if (!target || target.closest("[data-danmaku-air], .danmaku-air-trigger")) return null;
 
     const row = target.closest(listRow);
     const textNode = row?.querySelector(listText);

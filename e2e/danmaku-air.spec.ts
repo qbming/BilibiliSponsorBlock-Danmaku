@@ -7,9 +7,12 @@ const videoUrl = "https://www.bilibili.com/video/BV1xx411c7mD/";
 const mediaPath = "/__danmaku-test__/playback.webm";
 const fixture = `
 <!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>弹幕测试视频</title>
-<body><h1>弹幕测试视频</h1><div id="bilibili-player" style="width: 860px">
+<body><h1>弹幕测试视频</h1><main style="display:flex;gap:12px">
+<div id="bilibili-player" style="flex:0 0 860px"><div class="bpx-player-container">
 <div class="bpx-player-video-area" style="width:100%;height:470px;background:#101116;position:relative">
-<video width="860" height="470" muted preload="auto"></video></div></div>
+<video width="860" height="470" muted preload="auto"></video></div>
+<div class="bpx-player-control-bottom-right" style="background:#18191c"></div>
+</div></div><aside id="danmukuBox" style="flex:0 0 300px"></aside></main>
 <script>
     const video = document.querySelector("video");
     // The extension runs in an isolated world. Use native media state shared
@@ -69,7 +72,6 @@ function packet(entries: [number, string][]): Buffer {
 let context: BrowserContext;
 let profile: string;
 let page: Page;
-let extensionId: string;
 let requests: string[];
 
 test.beforeEach(async () => {
@@ -82,8 +84,7 @@ test.beforeEach(async () => {
         chromiumSandbox: false,
         args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
     });
-    const sw = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
-    extensionId = new URL(sw.url()).hostname;
+    if (!context.serviceWorkers().length) await context.waitForEvent("serviceworker");
     page = context.pages()[0];
     requests = [];
     await context.route("https://www.bilibili.com/video/**", route => route.fulfill({ contentType: "text/html", body: fixture }));
@@ -141,7 +142,8 @@ async function expectPlaybackTime(video: Locator, time: number): Promise<void> {
 
 test("holds autoplay, scans across an empty block, reviews and undoes a skip", async () => {
     const video = await openPlayer();
-    await expect(page.getByRole("heading", { name: "播放前确认跳过区间" })).toBeVisible();
+    await expect(page.locator("#danmukuBox").getByRole("heading", { name: "播放前确认跳过区间" })).toBeVisible();
+    await expect(page.locator(".bpx-player-control-bottom-right").getByRole("button", { name: "弹幕空降", exact: true })).toBeVisible();
     await expect(video).toHaveAttribute("data-play-events", "1");
     await expect(video).toHaveAttribute("data-pause-events", "1");
     await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(true);
@@ -167,30 +169,32 @@ test("saves and manages rules locally, with no carryover to a different part", a
     await expect(panel.getByText("2:34 → 4:48")).toBeVisible();
     await panel.getByRole("button", { name: "保存为本集规则" }).first().click();
     await expect(panel.getByText("本集规则已保存。")).toBeVisible();
-    const options = await context.newPage();
-    await options.goto(`chrome-extension://${extensionId}/danmaku/options.html`);
-    await expect(options.getByText("2:34 → 4:48 · CID 1234")).toBeVisible();
-    await options.getByLabel("关键词").fill("地铁");
-    await options.getByRole("button", { name: "添加规则" }).click();
-    await expect(options.getByText("地铁", { exact: true })).toBeVisible();
-    await options.getByRole("button", { name: "编辑" }).first().click();
-    await options.getByLabel("关键词").fill("航站楼");
-    await options.getByRole("button", { name: "保存修改" }).click();
-    await expect(options.getByText("航站楼", { exact: true })).toBeVisible();
+    const review = page.locator(".bpx-player-control-bottom-right").getByRole("button", { name: "弹幕空降", exact: true });
+    await panel.getByRole("button", { name: "设置", exact: true }).click();
+    await expect(panel.getByText("2:34 → 4:48 · CID 1234")).toBeVisible();
+    await panel.getByLabel("关键词").fill("地铁");
+    await panel.getByRole("button", { name: "添加规则" }).click();
+    await expect(panel.getByText("地铁", { exact: true })).toBeVisible();
+    await panel.getByRole("button", { name: "编辑" }).first().click();
+    await panel.getByLabel("关键词").fill("航站楼");
+    await panel.getByRole("button", { name: "保存修改" }).click();
+    await expect(panel.getByText("航站楼", { exact: true })).toBeVisible();
+    expect(context.pages()).toHaveLength(1);
+    await panel.getByRole("button", { name: "关闭面板" }).click();
     await page.evaluate(() => (window as typeof window & { changePart: () => Promise<void> }).changePart());
     await startPlayback(video);
     await expect.poll(() => requests.includes("4321:3")).toBe(true);
     await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(false);
     await expect(panel.getByText("2:34 → 4:48")).not.toBeVisible();
-    const review = page.getByRole("button", { name: "弹幕空降", exact: true });
-    const settings = page.getByRole("button", { name: "弹幕空降设置", exact: true });
-    const enabled = options.getByRole("switch", { name: "启用弹幕空降" });
-    await expect(review).toBeVisible();
+    await review.click();
+    await panel.getByRole("button", { name: "设置", exact: true }).click();
+    const enabled = panel.getByRole("switch", { name: "启用弹幕空降" });
     await enabled.uncheck();
-    await expect(review).not.toBeVisible();
-    await expect(settings).toBeVisible();
-    await enabled.check();
     await expect(review).toBeVisible();
+    await expect(enabled).not.toBeChecked();
+    await enabled.check();
+    await expect(enabled).toBeChecked();
+    await expect(page.locator(".danmaku-air-trigger")).toHaveCount(1);
 });
 
 test("uses partial XML evidence when segmented requests fail", async () => {

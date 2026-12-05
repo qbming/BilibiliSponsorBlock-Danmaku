@@ -1,40 +1,37 @@
 :host {
-    all: initial;
-    position: absolute;
-    z-index: 55;
-    top: 12px;
-    right: 12px;
-    max-width: calc(100% - 24px);
-    pointer-events: none;
+    display: block;
     font: 14px/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
     color: var(--dan-text);
 }
-.shell { display: grid; justify-items: end; gap: 7px; max-width: 100%; }
-.trigger {
-    pointer-events: auto;
-    min-height: 29px;
-    padding: 4px 10px;
-    color: #fff;
-    background: rgba(24, 25, 28, .8);
-    border-color: rgba(255, 255, 255, .23);
-    border-radius: 7px;
-    letter-spacing: .03em;
-    font-size: 12px;
-}
-.trigger:hover, .trigger[aria-expanded="true"] { background: #007da9; color: #fff; }
+.shell { display: grid; gap: 6px; max-width: 100%; }
 .panel {
-    width: 388px;
     max-width: 100%;
-    max-height: min(70vh, var(--dan-available-height, 480px), 565px);
+    max-height: min(76vh, 600px);
     overflow: auto;
     overscroll-behavior: contain;
-    pointer-events: auto;
     background: var(--dan-surface);
     border: 1px solid var(--dan-border);
-    border-top: 3px solid var(--dan-accent);
-    border-radius: 12px;
-    box-shadow: var(--dan-shadow);
+    border-radius: 10px;
+    margin-block: 0 8px;
 }
+.panel-nav {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--dan-border);
+    background: var(--dan-surface);
+}
+.panel-nav .button { min-height: 29px; padding: 3px 8px; font-size: 13px; }
+.panel-nav button[aria-pressed="true"] { background: var(--dan-tint); font-weight: 650; }
+.panel-nav .close { margin-left: auto; }
+.player-settings { padding: 10px; }
+.player-settings .settings-card { padding: 11px; }
+.player-settings .section-heading h2 { font-size: 15px; }
+.player-settings .settings-status:empty { display: none; }
 .panel-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 14px 14px 9px; }
 .panel-heading h2 { font-size: 16px; line-height: 1.4; }
 .panel-heading .muted { font-size: 12px; overflow-wrap: anywhere; margin-top: 3px; }
@@ -51,7 +48,7 @@ summary { width: fit-content; cursor: pointer; color: var(--dan-blue); font-size
 .evidence time { color: var(--dan-muted); }
 .rule-tools { display: flex; flex-wrap: wrap; gap: 4px; }
 .rule-tools .button { min-height: 28px; font-size: 12px; padding: 4px 7px; }
-.toast { pointer-events: auto; max-width: 100%; padding: 5px 8px; background: rgba(24, 25, 28, .92); color: #fff; border-radius: 8px; font-size: 12px; }
+.toast { justify-self: end; max-width: 100%; margin-block: 0 8px; padding: 5px 8px; background: rgba(24, 25, 28, .92); color: #fff; border-radius: 8px; font-size: 12px; }
 .toast .button { min-height: 25px; padding: 2px 7px; margin-left: 6px; font-size: inherit; color: #82dfff; }
 .toast .button:hover { background: rgba(255, 255, 255, .12); }
 .track-legend { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--dan-muted); font-size: 11px; }

@@ -1,7 +1,10 @@
 import * as theme from "../../public/danmaku/theme.css";
+import * as settingsStyles from "../../public/danmaku/pages.css";
 import * as styles from "../../public/danmaku/player.css";
 import type { Danmaku, Interval } from "./detect";
 import { mergeIntervals } from "./detect";
+import { findPlayerDock } from "./playerDock";
+import { mountRuleSettings } from "./ruleSettings";
 import { button, element, intervalInputs, timeLabel } from "./ui";
 
 export interface ReviewRow extends Interval {
@@ -11,7 +14,10 @@ export interface ReviewRow extends Interval {
     id?: string;
 }
 
+export type PlayerTab = "review" | "settings";
+
 export interface PlayerView {
+    enabled: boolean;
     status: string;
     title: string;
     loading: boolean;
@@ -26,7 +32,6 @@ interface Actions {
     dismiss: () => void;
     resume: () => void;
     store: (interval: Interval, id?: string) => Promise<string>;
-    openRules: () => void;
     preview: (intervals: Interval[]) => void;
     teach: (item: Danmaku) => void;
     search: (query: string) => Danmaku[];
@@ -41,45 +46,79 @@ export class PlayerUi {
     readonly host: HTMLElement;
     private readonly trigger: HTMLButtonElement;
     private readonly panel: HTMLElement;
+    private readonly underPlayer: HTMLElement;
+    private readonly nav: HTMLElement;
+    private readonly reviewTab: HTMLButtonElement;
+    private readonly settingsTab: HTMLButtonElement;
+    private readonly close: HTMLButtonElement;
+    private readonly review: HTMLElement;
+    private readonly settings: HTMLElement;
     private readonly editor: HTMLElement;
     private readonly toast: HTMLElement;
-    private viewport: ResizeObserver | null = null;
+    private cleanupSettings?: () => void;
     private toastTimer?: ReturnType<typeof setTimeout>;
+    private selected: PlayerTab = "review";
+    private enabled = true;
+    private dismiss: () => void;
 
-    constructor(private readonly doc: Document, onOpen: () => void) {
+    constructor(private readonly doc: Document, onOpen: (tab: PlayerTab) => void) {
         this.host = element(doc, "div");
         this.host.dataset.danmakuAir = "";
+        this.host.id = "danmaku-player-sidebar";
+        this.underPlayer = element(doc, "div", "danmaku-air-under-player");
         const shadow = this.host.attachShadow({ mode: "open" });
-        const style = element(doc, "style", "", theme + "\n" + styles);
+        const style = element(doc, "style", "", theme + "\n" + settingsStyles + "\n" + styles);
         const shell = element(doc, "div", "shell");
-        this.trigger = button(doc, "弹幕空降", "trigger");
+        this.trigger = button(doc, "弹幕空降");
+        this.trigger.className = "danmaku-air-trigger";
+        this.trigger.title = "弹幕空降";
         this.trigger.setAttribute("aria-expanded", "false");
-        this.trigger.setAttribute("aria-controls", "danmaku-review-panel");
-        this.trigger.onclick = () => {
-            if (this.isOpen) {
-                if (this.isEditing) this.editor.querySelector<HTMLButtonElement>("[data-cancel-editor]")?.click();
-                else this.panel.querySelector<HTMLButtonElement>(".close")?.click();
-                return;
+        this.trigger.setAttribute("aria-controls", this.host.id);
+        this.trigger.onclick = async event => {
+            event.stopPropagation();
+            if (!this.isAvailable && !this.doc.fullscreenElement) return;
+            if (!this.isAvailable) {
+                await this.doc.exitFullscreen().catch(() => undefined);
+                if (!this.isAvailable) return;
             }
-            onOpen();
-            this.setOpen(true, true);
+            if (this.isOpen) {
+                this.closeFromUser();
+            } else {
+                onOpen(this.enabled ? "review" : "settings");
+                this.setOpen(true, true);
+            }
         };
+
         this.panel = element(doc, "section", "panel");
         this.panel.setAttribute("aria-label", "弹幕空降");
         this.panel.id = "danmaku-review-panel";
         this.panel.hidden = true;
-        this.editor = element(doc, "section", "panel");
+        this.nav = element(doc, "nav", "panel-nav");
+        this.nav.setAttribute("aria-label", "弹幕空降面板");
+        this.reviewTab = button(doc, "跳过建议", "ghost");
+        this.settingsTab = button(doc, "设置", "ghost");
+        this.reviewTab.onclick = () => onOpen("review");
+        this.settingsTab.onclick = () => this.openTab("settings");
+        this.close = button(doc, "×", "ghost close");
+        this.close.setAttribute("aria-label", "关闭面板");
+        this.close.onclick = () => this.closeFromUser();
+        this.nav.append(this.reviewTab, this.settingsTab, this.close);
+        this.review = element(doc, "div");
+        this.settings = element(doc, "div", "player-settings");
+        this.settings.hidden = true;
+        this.editor = element(doc, "section");
         this.editor.setAttribute("aria-label", "创建弹幕规则");
         this.editor.hidden = true;
+        this.panel.append(this.nav, this.review, this.settings, this.editor);
+
         this.toast = element(doc, "div", "toast");
         this.toast.setAttribute("role", "status");
         this.toast.hidden = true;
-        shell.append(this.trigger, this.panel, this.editor, this.toast);
+        shell.append(this.panel, this.toast);
         shadow.append(style, shell);
         shell.addEventListener("keydown", event => {
             if (event.key === "Escape" && this.isOpen) {
-                if (!this.editor.hidden) this.editor.querySelector<HTMLButtonElement>("[data-cancel-editor]")?.click();
-                else this.panel.querySelector<HTMLButtonElement>(".close")?.click();
+                this.closeFromUser();
                 event.stopPropagation();
             }
             if (event.target instanceof this.doc.defaultView.HTMLElement && event.target.matches("input, select, button, summary")) {
@@ -89,39 +128,72 @@ export class PlayerUi {
         shell.addEventListener("click", event => event.stopPropagation());
     }
 
-    attach(container: HTMLElement): void {
-        if (this.host.parentElement === container) return;
-        container.append(this.host);
-        this.viewport?.disconnect();
-        const update = () => this.host.style.setProperty("--dan-available-height", Math.max(55, container.clientHeight - 66) + "px");
-        this.viewport = new ResizeObserver(update);
-        this.viewport.observe(container);
-        update();
+    attach(video: HTMLVideoElement): void {
+        const dock = findPlayerDock(video);
+        if (!dock) return;
+        if (!dock.sidebar || !dock.controls) {
+            if (dock.stage.nextElementSibling !== this.underPlayer) dock.stage.after(this.underPlayer);
+        }
+        const controls = dock.controls ?? this.underPlayer;
+        if (this.trigger.parentElement !== controls) controls.prepend(this.trigger);
+        const target = dock.sidebar ?? this.underPlayer;
+        if (this.host.parentElement !== target) target.prepend(this.host);
+        if (!this.underPlayer.childElementCount) this.underPlayer.remove();
     }
 
     destroy(): void {
         clearTimeout(this.toastTimer);
-        this.viewport?.disconnect();
+        this.cleanupSettings?.();
+        this.trigger.remove();
         this.host.remove();
+        this.underPlayer.remove();
     }
 
-    get isOpen(): boolean { return !this.panel.hidden || this.isEditing; }
+    get isAvailable(): boolean {
+        const fullscreen = this.doc.fullscreenElement;
+        return this.host.isConnected && (!fullscreen || fullscreen.contains(this.host));
+    }
+
+    get isOpen(): boolean { return !this.panel.hidden; }
     get isEditing(): boolean { return !this.editor.hidden; }
+    get activeTab(): PlayerTab | undefined { return this.isOpen ? this.selected : undefined; }
+    get showsReview(): boolean { return this.isOpen && this.selected === "review" && !this.isEditing; }
+
+    openTab(tab: PlayerTab): void {
+        this.selected = tab;
+        if (tab === "settings" && !this.cleanupSettings) this.cleanupSettings = mountRuleSettings(this.settings);
+        this.setOpen(true);
+    }
 
     setOpen(open: boolean, moveFocus = false): void {
         if (!open) {
             this.editor.hidden = true;
             this.editor.replaceChildren();
         }
-        this.panel.hidden = !open || !this.editor.hidden;
+        this.panel.hidden = !open;
+        this.nav.hidden = this.isEditing;
+        this.review.hidden = this.isEditing || this.selected !== "review";
+        this.settings.hidden = this.isEditing || this.selected !== "settings";
+        this.reviewTab.setAttribute("aria-pressed", String(this.selected === "review"));
+        this.settingsTab.setAttribute("aria-pressed", String(this.selected === "settings"));
         this.trigger.setAttribute("aria-expanded", String(open));
         if (moveFocus) {
-            if (open && this.editor.hidden) this.panel.querySelector<HTMLElement>(".close")?.focus();
-            else if (!open) this.trigger.focus();
+            if (!open) this.trigger.focus();
+            else if (!this.isEditing) this.close.focus();
         }
     }
 
+    private closeFromUser(): void {
+        if (this.isEditing) {
+            this.editor.querySelector<HTMLButtonElement>("[data-cancel-editor]")?.click();
+            return;
+        }
+        this.dismiss?.();
+        this.setOpen(false, true);
+    }
+
     showEditor(view: DocumentFragment): void {
+        this.selected = "review";
         this.editor.replaceChildren(view);
         this.editor.hidden = false;
         this.setOpen(true);
@@ -144,18 +216,23 @@ export class PlayerUi {
     render(view: PlayerView, actions: Actions): void {
         const doc = this.doc;
         const title = view.title || "当前视频";
-        this.trigger.textContent = view.loading ? "弹幕空降 · 扫描中" : "弹幕空降";
+        this.enabled = view.enabled;
+        this.dismiss = actions.dismiss;
+        this.trigger.dataset.loading = String(view.loading);
+        this.trigger.dataset.suggestions = String(view.rows.length > 0);
         const header = element(doc, "header", "panel-heading");
         const heading = element(doc, "div");
-        heading.append(element(doc, "h2", "", view.rows.length ? "播放前确认跳过区间" : "弹幕空降"), element(doc, "p", "muted", title));
-        const close = button(doc, "×", "ghost close");
-        close.setAttribute("aria-label", view.active ? "关闭面板" : "关闭面板并继续播放");
-        close.onclick = () => {
-            actions.dismiss();
-            this.setOpen(false, true);
-        };
-        header.append(heading, close);
+        heading.append(element(doc, "h2", "", view.rows.length ? "播放前确认跳过区间" : "跳过建议"), element(doc, "p", "muted", title));
+        header.append(heading);
         const body = element(doc, "div", "body");
+        if (!view.enabled) {
+            body.append(element(doc, "p", "status", "弹幕空降已关闭。"));
+            const settings = button(doc, "打开设置", "ghost");
+            settings.onclick = () => this.openTab("settings");
+            body.append(settings);
+            this.review.replaceChildren(header, body);
+            return;
+        }
         if (view.status) {
             const status = element(doc, "p", "status", view.status);
             status.setAttribute("role", "status");
@@ -282,9 +359,6 @@ export class PlayerUi {
             retry.onclick = actions.retry;
             tools.append(retry);
         }
-        const manage = button(doc, "管理规则", "ghost");
-        manage.onclick = actions.openRules;
-        tools.append(manage);
         body.append(tools);
         if (!view.loading) body.append(this.buildSearch(actions));
         body.append(notice);
@@ -324,7 +398,7 @@ export class PlayerUi {
             if (intervals.length) actions.apply(intervals);
         };
         footer.append(apply);
-        this.panel.replaceChildren(header, body, footer);
+        this.review.replaceChildren(header, body, footer);
     }
 
     private buildSearch(actions: Actions): HTMLElement {

@@ -1,21 +1,24 @@
 import { isRulesChange, LibraryState, readRules, setAutoApprove, setEnabled } from "./storage";
 
-export function connectSettings(onChange: (state: LibraryState) => void) {
-    const enabled = document.querySelector<HTMLInputElement>("#enabled");
-    const automatic = document.querySelector<HTMLInputElement>("#auto-approve");
-    const status = document.querySelector<HTMLElement>("#status");
+export function connectSettings(root: ParentNode, onChange: (state: LibraryState) => void) {
+    const enabled = root.querySelector<HTMLInputElement>("#enabled");
+    const automatic = root.querySelector<HTMLInputElement>("#auto-approve");
+    const status = root.querySelector<HTMLElement>("#status");
     let sequence = 0;
+    const lifecycle = new AbortController();
 
     const report = (message: string, error = false) => {
+        if (lifecycle.signal.aborted) return;
         status.textContent = message;
         status.classList.toggle("error", error);
     };
 
     const refresh = async () => {
+        if (lifecycle.signal.aborted) return;
         const requested = ++sequence;
         try {
             const state = await readRules();
-            if (requested !== sequence) return;
+            if (requested !== sequence || lifecycle.signal.aborted) return;
             enabled.checked = state.enabled;
             enabled.disabled = false;
             automatic.checked = state.autoApprove;
@@ -39,13 +42,20 @@ export function connectSettings(onChange: (state: LibraryState) => void) {
             } finally {
                 void refresh();
             }
-        });
+        }, { signal: lifecycle.signal });
     };
     bindSwitch(enabled, setEnabled, ["已开启弹幕空降。", "已暂停弹幕空降。"]);
     bindSwitch(automatic, setAutoApprove, ["已开启自动同意。", "已恢复播放前确认。"]);
-    chrome.storage.onChanged.addListener((changes, area) => {
+    const onStorage = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
         if (area === "local" && isRulesChange(changes)) void refresh();
-    });
+    };
+    chrome.storage.onChanged.addListener(onStorage);
     void refresh();
-    return report;
+    return {
+        report,
+        destroy() {
+            lifecycle.abort();
+            chrome.storage.onChanged.removeListener(onStorage);
+        },
+    };
 }

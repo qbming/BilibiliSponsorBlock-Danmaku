@@ -9,7 +9,6 @@ export interface VideoInfo {
 }
 
 export type ApiMessage =
-    | { message: "danmaku/settings" }
     | { message: "danmaku/video"; id: string; part: number }
     | { message: "danmaku/segment"; cid: string; index: number }
     | { message: "danmaku/xml"; cid: string };

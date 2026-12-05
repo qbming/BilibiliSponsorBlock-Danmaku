@@ -1,8 +1,8 @@
 {
     "name": "小电视空降助手 · 弹幕版",
     "short_name": "弹幕空降",
-    "version": "0.20.0",
-    "description": "从 B 站弹幕识别跳过区间并标记进度条。支持自动同意、右键创建暗号规则和本地保存。",
+    "version": "0.21.0",
+    "description": "从 B 站弹幕识别跳过区间并标记进度条。支持播放器侧栏设置、右键创建暗号和默认规则导出。",
     "icons": {
         "16": "icons/IconSponsorBlocker16px.png",
         "32": "icons/IconSponsorBlocker32px.png",

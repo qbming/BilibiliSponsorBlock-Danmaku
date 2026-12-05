@@ -1,6 +1,33 @@
 import { describe, expect, test } from "@jest/globals";
 import { detectSuggestions, learnFromDanmaku, mergeIntervals, teachKeyword } from "../src/danmaku/detect";
 import { decodeDanmaku } from "../src/danmaku/protobuf";
+import { exportDefaultRules, mergeRuleStorage, parseDefaultRules } from "../src/danmaku/storage";
+
+describe("Packaged default rules", () => {
+    test("reads repository defaults while retaining a browser's edits, deletions and playback preferences", () => {
+        const exported = {
+            version: 1,
+            rules: [
+                { id: "a", keyword: "地铁", format: "compact", position: "before" },
+                { id: "b", keyword: "片场见", format: "end" },
+            ],
+            intervals: [{ id: "c", cid: "111", title: "第一集", start: 5, end: 15 }],
+        };
+        const base = parseDefaultRules(exported);
+        expect(mergeRuleStorage(base, {})).toEqual({
+            enabled: true, autoApprove: false, rules: exported.rules, intervals: exported.intervals,
+        });
+        const customized = mergeRuleStorage(base, {
+            "danmakuHint:a": { ...exported.rules[0], keyword: "列车" },
+            "danmakuHint:b": false,
+            danmakuAutoApprove: true,
+        });
+        expect(customized.rules).toEqual([{ ...exported.rules[0], keyword: "列车" }]);
+        expect(JSON.parse(exportDefaultRules(customized, true, true))).toEqual({
+            version: 1, intervals: exported.intervals, rules: customized.rules,
+        });
+    });
+});
 
 describe("B站弹幕空降", () => {
     test("groups the screenshot's four forms of disguised landing hints", () => {

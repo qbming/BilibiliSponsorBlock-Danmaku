@@ -1,10 +1,10 @@
-import { getPlayerSurface, getPlayerSurfaces, observePlayerSurfaces } from "../player/PlayerSurface";
+import { getPlayerSurfaces, observePlayerSurfaces } from "../player/PlayerSurface";
 import { getPropertyFromWindow } from "../utils/injectedScriptMessageUtils";
 import { sendExtensionRequest, scanDanmaku, SEGMENT_SECONDS, validCid, validVideoId, VideoInfo } from "./api";
 import { Danmaku, detectSuggestions, Interval, mergeIntervals, normalize, validInterval } from "./detect";
 import { pickNativeDanmaku } from "./nativeDanmaku";
 import { PlayerDecorations, TrackMark } from "./playerDecorations";
-import { PlayerUi, ReviewRow } from "./playerUi";
+import { PlayerTab, PlayerUi, ReviewRow } from "./playerUi";
 import { RuleDraft, ruleEditor } from "./ruleEditor";
 import { autoApproveKey, isRulesChange, LibraryState, readLegacyIntervals, readRules, saveDanmakuExample, saveInterval } from "./storage";
 
@@ -53,13 +53,9 @@ function manifestMatches(route: Route, manifest: Manifest): boolean {
 const GRACE_MS = 6500;
 const UNKNOWN_TITLE = "当前视频";
 
-function openSettings(): void {
-    void sendExtensionRequest({ message: "danmaku/settings" }).catch(() => undefined);
-}
-
 class PlaybackSession {
     private readonly abort = new AbortController();
-    private readonly decoration = new PlayerDecorations(openSettings);
+    private readonly decoration = new PlayerDecorations();
     private readonly skipped = new Set<Interval>();
     private readonly taught = new Map<string, Danmaku>();
     private video: HTMLVideoElement | null = null;
@@ -99,17 +95,18 @@ class PlaybackSession {
     }
 
     get cid(): string | undefined { return this.info?.cid; }
+    get activeTab(): PlayerTab | undefined { return this.ui?.activeTab; }
 
     async start(): Promise<void> {
         try {
             this.rules = await readRules();
             if (this.abort.signal.aborted) return;
             if (!this.rules.enabled) {
-                this.finish(false);
-                this.hideReview();
+                this.pending = false;
+                this.finish(false, false);
                 return;
             }
-            if (this.resumeRequested && !this.rules.autoApprove) this.ui?.setOpen(true);
+            if (this.resumeRequested && !this.rules.autoApprove && this.ui?.isAvailable) this.ui.setOpen(true);
             this.info = await this.resolveVideo();
             if (this.abort.signal.aborted) return;
             if (this.info.duration > SEGMENT_SECONDS * 2048) throw new Error("Video exceeds supported length");
@@ -129,11 +126,13 @@ class PlaybackSession {
         this.pending = false;
         this.rebuildRows();
         if (this.tryAutomatic()) return;
-        if (this.rows.length && !this.rules?.autoApprove && !this.decided && !this.playbackStarted && this.mediaReady) {
+        if (this.rows.length && !this.rules?.autoApprove && !this.decided && !this.playbackStarted &&
+            this.mediaReady && this.ui?.isAvailable) {
             this.offerReview();
             clearTimeout(this.holding);
             this.holding = undefined;
-        } else if (this.resumeRequested && (!this.rows.length || this.rules?.autoApprove && !this.ui?.isEditing)) {
+        } else if (this.resumeRequested && (!this.rows.length || this.ui?.isAvailable === false ||
+            this.rules?.autoApprove && !this.ui?.isEditing)) {
             this.finish(false, false);
             return;
         }
@@ -174,18 +173,17 @@ class PlaybackSession {
         }
         if (this.previousSrc && video.currentSrc && video.currentSrc !== this.previousSrc) this.mediaReady = true;
         this.syncDecorations();
-        if (this.rules?.enabled === false) return;
-        const surface = getPlayerSurface(video);
-        const container = surface.overlayHost(video) ?? video.closest<HTMLElement>(".bpx-player-container, #bilibili-player");
-        if (!container) return;
-        if (this.ui?.host.ownerDocument === video.ownerDocument && this.ui.host.parentElement === container) {
+        if (this.ui?.host.ownerDocument === video.ownerDocument) {
+            this.ui.attach(video);
             this.tryAutomatic();
             return;
         }
+        const reopened = this.ui?.activeTab;
         this.ui?.destroy();
-        this.ui = new PlayerUi(video.ownerDocument, () => { void this.open(); });
-        this.ui.attach(container);
+        this.ui = new PlayerUi(video.ownerDocument, tab => { void this.open(tab); });
+        this.ui.attach(video);
         this.render();
+        if (reopened && this.ui.isAvailable) this.ui.openTab(reopened);
         if (!this.tryAutomatic()) this.offerReview();
     }
 
@@ -220,8 +218,9 @@ class PlaybackSession {
     }
 
     private offerReview(): void {
-        if (!this.rules?.autoApprove && this.mediaReady && this.rows.length && !this.decided && !this.playbackStarted) {
-            this.ui?.setOpen(true);
+        if (this.rules?.enabled !== false && !this.rules?.autoApprove && this.mediaReady &&
+            this.rows.length && !this.decided && !this.playbackStarted && this.ui?.isAvailable && !this.ui.isOpen) {
+            this.ui.openTab("review");
         }
     }
 
@@ -230,7 +229,7 @@ class PlaybackSession {
         if (manual) this.automaticDecision = false;
         this.approved = mergeIntervals(intervals);
         this.skipped.clear();
-        this.finish(manual && !this.playbackStarted);
+        this.finish(manual && !this.playbackStarted, manual || this.ui?.activeTab !== "settings");
         this.schedule(true);
     }
 
@@ -240,17 +239,11 @@ class PlaybackSession {
         if (this.rules?.enabled !== false && this.mediaReady && !this.verifying) {
             if (this.approved.length) {
                 marks = this.approved.map(range => ({ ...range, state: this.skipped.has(range) ? "skipped" : "approved" }));
-            } else if (!this.decided || this.ui?.isOpen) {
+            } else if (!this.decided || this.ui?.showsReview) {
                 marks = (this.preview ?? this.rows).map(({ start, end }) => ({ start, end, state: "candidate" }));
             }
         }
         this.decoration.sync(this.video, marks, this.duration());
-    }
-
-    private hideReview(): void {
-        this.ui?.destroy();
-        this.ui = null;
-        this.syncDecorations();
     }
 
     detach(): void {
@@ -292,13 +285,15 @@ class PlaybackSession {
         }, []);
     }
 
-    async open(): Promise<boolean> {
-        if (!this.ui) return false;
+    async open(tab: PlayerTab): Promise<boolean> {
+        if (!this.ui?.isAvailable) return false;
         const ui = this.ui;
-        ui.setOpen(true);
+        ui.openTab(tab);
+        if (tab === "settings") return true;
+
         try {
             const rules = await readRules();
-            if (this.ended || !rules.enabled || this.ui !== ui) return false;
+            if (this.ended || this.ui !== ui) return false;
             this.rules = rules;
             this.rebuildRows();
             this.render();
@@ -314,10 +309,12 @@ class PlaybackSession {
         if (rules.enabled === false) {
             this.abort.abort();
             this.rules = rules;
+            this.pending = false;
             this.approved = [];
+            this.rows = [];
+            this.preview = undefined;
             this.skipped.clear();
-            this.finish(false);
-            this.hideReview();
+            this.finish(false, false);
             return false;
         }
         if (autoChanged && this.rules?.enabled !== false) {
@@ -344,6 +341,7 @@ class PlaybackSession {
                 : "请核对弹幕依据与区间。确认后，播放器会在所选区间自动跳过。"
             : "没有发现足够的空降线索。";
         this.ui?.render({
+            enabled: this.rules?.enabled !== false,
             title: this.info?.title || document.querySelector("h1")?.textContent?.trim() || UNKNOWN_TITLE,
             duration: this.info ? limit : 0,
             currentTime: this.video?.currentTime ?? 0,
@@ -374,7 +372,6 @@ class PlaybackSession {
                 }
                 return saveInterval(this.info.cid, this.info.title || document.title, interval, id);
             },
-            openRules: openSettings,
             preview: intervals => {
                 this.preview = intervals;
                 this.syncDecorations();
@@ -399,7 +396,8 @@ class PlaybackSession {
     }
 
     onDanmakuContext(event: MouseEvent): boolean {
-        if (!this.video || !this.ui || !this.mediaReady || this.verifying || this.video.ownerDocument !== (event.target as Node)?.ownerDocument) {
+        if (this.rules?.enabled === false || !this.video || !this.ui?.isAvailable || !this.mediaReady ||
+            this.verifying || this.video.ownerDocument !== (event.target as Node)?.ownerDocument) {
             return false;
         }
         const item = pickNativeDanmaku(event, this.video, this.searchableItems());
@@ -452,10 +450,11 @@ class PlaybackSession {
 
     onPlay(video: HTMLVideoElement): void {
         if (!this.mediaReady || this.video !== video || this.rules?.enabled === false) return;
-        if (!this.decided && !this.playbackStarted && (this.pending || this.rows.length && !this.rules?.autoApprove)) {
+        if (this.ui?.isAvailable !== false && !this.decided && !this.playbackStarted &&
+            (this.pending || this.rows.length && !this.rules?.autoApprove)) {
             this.resumeRequested = true;
             video.pause();
-            if (this.rules && !this.rules.autoApprove) this.ui?.setOpen(true);
+            if (this.rules && !this.rules.autoApprove && this.ui && !this.ui.isOpen) this.ui.openTab("review");
             if (this.pending && !this.holding) {
                 this.holding = setTimeout(() => this.finish(false, false), GRACE_MS);
             }
@@ -533,11 +532,12 @@ let readingManifest = false;
 let nextManifestCheck = 0;
 let lastMediaSrc: string | undefined;
 
-function createSession(route: Route, previous: HTMLVideoElement | null, manifest?: Manifest, ongoing = false) {
+function createSession(route: Route, previous: HTMLVideoElement | null, manifest?: Manifest, ongoing = false, reopen?: PlayerTab) {
     const previousSrc = previous ? lastMediaSrc : undefined;
     session?.destroy();
     session = new PlaybackSession(route, previous, previousSrc, () => createSession(route, null, undefined, true), manifest, ongoing);
     if (bound) session.attach(bound);
+    if (reopen) void session.open(reopen);
     void session.start();
 }
 
@@ -621,7 +621,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     const current = session;
     void current.settingsChanged(Boolean(changes[autoApproveKey])).then(enabled => {
         if (enabled && current === session && changes.danmakuEnabled?.newValue === true) {
-            createSession(current.route, null, undefined, !bound?.paused);
+            createSession(current.route, null, undefined, Boolean(bound && !bound.paused), current.activeTab);
         }
     });
 });
@@ -633,6 +633,6 @@ chrome.runtime.onMessage.addListener((request, _sender, respond) => {
         respond(false);
         return false;
     }
-    void session.open().then(respond);
+    void session.open(request.tab === "settings" ? "settings" : "review").then(respond);
     return true;
 });

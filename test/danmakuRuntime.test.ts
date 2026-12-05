@@ -9,8 +9,8 @@ const fixture = `<h1>测试视频</h1><div id="bilibili-player"><div class="bpx-
     <div class="bpx-player-video-area"><video></video><div class="bili-danmaku-x-dm bili-danmaku-x-show">612号电梯直达</div></div>
     <div class="bpx-player-control-wrap"><div class="bpx-player-progress"></div>
     <div class="bpx-player-control-bottom-right"></div></div></div></div>
-    <div class="danmaku-info-row"><time class="danmaku-info-time">9:10</time>
-    <span class="danmaku-info-danmaku" title="片场见">片场…</span></div>`;
+    <aside id="danmukuBox"><div class="danmaku-info-row"><time class="danmaku-info-time">9:10</time>
+    <span class="danmaku-info-danmaku" title="片场见">片场…</span></div></aside>`;
 
 function varint(value: number): number[] {
     return value < 128 ? [value] : [(value & 127) | 128, ...varint(Math.floor(value / 128))];
@@ -56,7 +56,10 @@ function startFixture(useXml = false, initialStorage: Record<string, unknown> = 
             },
         },
         storage: {
-            onChanged: { addListener: listener => storageChanges.add(listener) },
+            onChanged: {
+                addListener: listener => storageChanges.add(listener),
+                removeListener: listener => storageChanges.delete(listener),
+            },
             local: {
                 get: (_key, reply) => queueMicrotask(() => reply({ ...saved })),
                 set: (values, reply?) => {
@@ -107,6 +110,13 @@ function startFixture(useXml = false, initialStorage: Record<string, unknown> = 
     Object.defineProperty(win.crypto, "randomUUID", { value: randomUUID });
     win.ResizeObserver = class { observe() {} disconnect() {} };
     const video = win.document.querySelector("video");
+    const stage = win.document.querySelector("#bilibili-player");
+    const sidebar = win.document.querySelector("#danmukuBox");
+    stage.getBoundingClientRect = () => ({ left: 0, right: 730, top: 0, bottom: 480, width: 730 });
+    let sideBySide = true;
+    sidebar.getBoundingClientRect = () => sideBySide
+        ? { left: 746, right: 1050, top: 100, width: 304 }
+        : { left: 0, right: 730, top: 505, width: 730 };
     let paused = true;
     let time = 0;
     Object.defineProperties(video, {
@@ -135,13 +145,16 @@ function startFixture(useXml = false, initialStorage: Record<string, unknown> = 
     win.eval(readFileSync("dist/js/content.js", "utf8"));
     const shadow = () => win.document.querySelector("[data-danmaku-air]")?.shadowRoot as ShadowRoot | undefined;
     const choose = (label: string | RegExp) => {
-        const target = [...(shadow()?.querySelectorAll("button") ?? [])].find(button =>
-            typeof label === "string" ? button.textContent === label : label.test(button.textContent));
+        const buttons = [...win.document.querySelectorAll(".danmaku-air-trigger"), ...(shadow()?.querySelectorAll("button") ?? [])];
+        const target = buttons.find(button => !button.closest("[hidden]") &&
+            (typeof label === "string" ? button.textContent === label : label.test(button.textContent)));
         if (!target) throw new Error("Missing button: " + label);
         target.click();
     };
     const marks = (state: string) => win.document.querySelectorAll(`.danmaku-air-track [data-state="${state}"]`);
-    return { win, video, requested, saved, shadow, choose, chrome, marks, settingsOpened: () => openedSettings };
+    return { win, video, requested, saved, shadow, choose, chrome, marks, settingsOpened: () => openedSettings,
+        placeSidebarBelow() { sideBySide = false; win.dispatchEvent(new win.Event("popstate")); },
+    };
 }
 
 describe("Packaged extension and playback flow", () => {
@@ -189,9 +202,10 @@ describe("Packaged extension and playback flow", () => {
             expect(env.shadow()?.textContent).not.toContain("2:34 → 4:48");
             expect(env.marks("candidate")).toHaveLength(0);
             env.chrome.storage.local.set({ danmakuEnabled: false });
-            await waitFor(() => !env.shadow(), "disabled player");
+            await waitFor(() => env.shadow()?.textContent.includes("弹幕空降已关闭"), "disabled player");
+            expect(env.win.document.querySelectorAll(".danmaku-air-trigger")).toHaveLength(1);
             env.chrome.storage.local.set({ danmakuEnabled: true });
-            await waitFor(() => Boolean(env.shadow()), "re-enabled player");
+            await waitFor(() => env.requested.filter(url => url === "222:3").length === 2, "re-enabled player");
         } finally {
             env.win.close();
         }
@@ -226,14 +240,66 @@ describe("Packaged extension and playback flow", () => {
         }
     });
 
-    test("uses the player control bar to open settings even while skipping is disabled", async () => {
+    test("has a single native control, keeps settings in the side column, and falls below a wide player", async () => {
         const env = startFixture(false, { danmakuEnabled: false });
         try {
-            await waitFor(() => !env.shadow());
-            const settings = env.win.document.querySelector(".bpx-player-control-bottom-right button.danmaku-air-settings");
-            expect(settings?.getAttribute("aria-label")).toBe("弹幕空降设置");
-            settings.click();
-            await waitFor(() => env.settingsOpened() === 1, "options opened by the background");
+            await waitFor(() => env.shadow()?.textContent.includes("弹幕空降已关闭"));
+            const doc = env.win.document;
+            const control = doc.querySelector(".bpx-player-control-bottom-right .danmaku-air-trigger");
+            expect(control.textContent).toBe("弹幕空降");
+            expect(doc.querySelectorAll(".danmaku-air-trigger")).toHaveLength(1);
+            expect(doc.querySelector(".bpx-player-video-area [data-danmaku-air]")).toBeNull();
+            expect(doc.querySelector("#danmukuBox [data-danmaku-air]")).toBeTruthy();
+            control.click();
+            await waitFor(() => Boolean(env.shadow().querySelector<HTMLInputElement>("#enabled")?.disabled === false));
+            expect(env.shadow().querySelector<HTMLInputElement>("#enabled").checked).toBe(false);
+            expect(env.settingsOpened()).toBe(0);
+            env.placeSidebarBelow();
+            expect(doc.querySelector("#bilibili-player + .danmaku-air-under-player [data-danmaku-air]")).toBeTruthy();
+            expect(env.shadow().querySelector<HTMLInputElement>("#enabled").checked).toBe(false);
+            env.shadow().querySelector<HTMLInputElement>("#enabled").click();
+            await waitFor(() => env.saved.danmakuEnabled === true && env.requested.includes("111:3"));
+            expect(env.shadow().querySelector(".player-settings").hasAttribute("hidden")).toBe(false);
+        } finally {
+            env.win.close();
+        }
+    });
+
+    test("exports a chosen subset of shared defaults directly from the player settings", async () => {
+        const env = startFixture(false, {
+            danmakuAutoApprove: true,
+            "danmakuHint:a": { id: "a", keyword: "地铁", format: "compact" },
+            "danmakuInterval:b": { id: "b", cid: "111", title: "选段", start: 12, end: 24 },
+        });
+        try {
+            let content: Promise<string>;
+            let filename: string;
+            env.win.Blob = Blob;
+            env.win.URL.createObjectURL = (blob: Blob) => {
+                content = blob.text();
+                return "blob:https://www.bilibili.com/test";
+            };
+            env.win.URL.revokeObjectURL = () => undefined;
+            env.win.HTMLAnchorElement.prototype.click = function () { filename = this.download; };
+            env.choose("弹幕空降");
+            env.choose("设置");
+            await waitFor(() => Boolean(env.shadow().querySelector("#rules")?.textContent.includes("地铁")));
+            env.choose("下载 default-rules.json");
+            expect(filename).toBe("default-rules.json");
+            expect(JSON.parse(await content)).toEqual({
+                version: 1,
+                rules: [{ id: "a", keyword: "地铁", format: "compact" }],
+                intervals: [],
+            });
+            const picks = env.shadow().querySelectorAll<HTMLInputElement>(".rule-export-choice input");
+            picks[0].click();
+            picks[1].click();
+            env.choose("下载 default-rules.json");
+            expect(JSON.parse(await content)).toEqual({
+                version: 1,
+                rules: [],
+                intervals: [{ id: "b", cid: "111", title: "选段", start: 12, end: 24 }],
+            });
         } finally {
             env.win.close();
         }
