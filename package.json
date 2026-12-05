@@ -1,6 +1,6 @@
 {
   "name": "bilibilisponsorblock",
-  "version": "0.22.0",
+  "version": "0.23.0",
   "description": "Bilibili playback review based on danmaku and locally saved rules",
   "main": "dist/js/background.js",
   "dependencies": {

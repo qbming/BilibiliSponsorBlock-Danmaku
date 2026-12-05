@@ -178,6 +178,32 @@ function matchesToken(text: string, token: TimeToken, rule: HintTemplate): boole
     return text.includes(keyword);
 }
 
+function matchingTimes(text: string, clocks: TimeToken[], rules: HintRule[]): TimeToken[] {
+    const known = rules.filter(rule => !isMarker(rule) && text.includes(normalize(rule.keyword)));
+    if (!known.length) return [];
+    const allTimes = known.some(rule => rule.format === "compact") ? [
+        ...clocks, ...compactTimes(text).filter(token => !clocks.some(clock => token.start < clock.end && token.end > clock.start)),
+    ] : clocks;
+    const targets = new Map<number, TimeToken>();
+    let best = 0;
+    for (const rule of known) {
+        const keyword = normalize(rule.keyword);
+        for (const token of rule.format === "compact" ? allTimes : clocks) {
+            const before = rule.position !== "after" && beforeToken(text, token).endsWith(keyword);
+            const after = rule.position !== "before" && afterToken(text, token).startsWith(keyword);
+            const adjacent = before || after;
+            if (rule.position && !adjacent) continue;
+            // A configured position outranks a guessed position, which in turn outranks a generic match.
+            const rank = rule.position ? 3 : adjacent ? 2 : 1;
+            if (rank < best) continue;
+            if (rank > best) targets.clear();
+            best = rank;
+            targets.set(token.time, token);
+        }
+    }
+    return [...targets.values()];
+}
+
 export function teachKeyword(example: Danmaku, time: number, template: HintTemplate): HintTemplate | null {
     const text = normalize(example.text);
     const tokens = template.format === "compact" ? compactTimes(text) : explicitTimes(text);
@@ -195,7 +221,8 @@ interface RuleChoice {
     template?: HintTemplate;
 }
 
-export function learnFromDanmaku(item: Danmaku, duration: number, builtIn = defaultBuiltInRules): { choices: RuleChoice[]; range: Interval } {
+export function learnFromDanmaku(item: Danmaku, duration: number, builtIn = defaultBuiltInRules,
+    rules: HintRule[] = []): { choices: RuleChoice[]; range: Interval } {
     const text = normalize(item.text);
     const clocks = explicitTimes(text);
     const choices: RuleChoice[] = [];
@@ -216,6 +243,11 @@ export function learnFromDanmaku(item: Danmaku, duration: number, builtIn = defa
     for (const token of compactTimes(text)) {
         if (!clocks.some(clock => token.start < clock.end && token.end > clock.start)) asChoice(token, "compact");
     }
+    const preferred = matchingTimes(text, clocks, rules).filter(token => validInterval(item.time, token.time, duration, 5));
+    if (preferred.length === 1) {
+        const index = choices.findIndex(choice => choice.time === preferred[0].time);
+        if (index > 0) choices.unshift(...choices.splice(index, 1));
+    }
     const explicitRange = clocks.length === 2 && rangeConnectorFor(builtIn).test(text.slice(clocks[0].end, clocks[1].start)) &&
         validInterval(clocks[0].time, clocks[1].time, duration);
     return {
@@ -233,20 +265,13 @@ function readHint(item: Danmaku, text: string, times: TimeToken[], duration: num
         return { item, start: times[0].time, end: times[1].time, weight: 4, explicitRange: true };
     }
 
-    const known = rules.filter(rule => !isMarker(rule) && text.includes(normalize(rule.keyword)));
     const fromToken = (token: TimeToken, weight: number): Hint =>
         ({ item, start: item.time, end: token.time, weight, explicitRange: false });
 
-    const learnedTargets = new Map<number, TimeToken>();
-    const pool = known.some(rule => rule.format === "compact") ? compactTimes(text) : [];
-    for (const rule of known) {
-        const tokens = rule.format === "compact" ? [...times, ...pool.filter(token =>
-            !times.some(clock => token.start < clock.end && token.end > clock.start))] : times;
-        for (const token of tokens) if (matchesToken(text, token, rule)) learnedTargets.set(token.time, token);
-    }
-    if (learnedTargets.size) {
-        const [token] = learnedTargets.values();
-        return learnedTargets.size === 1 && validInterval(item.time, token.time, duration, 5) ? fromToken(token, 3) : null;
+    const learnedTargets = matchingTimes(text, times, rules);
+    if (learnedTargets.length) {
+        const [token, other] = learnedTargets.filter(candidate => validInterval(item.time, candidate.time, duration, 5));
+        return token && !other ? fromToken(token, 3) : null;
     }
     if (times.length > 1) {
         if (isRange && (navigation.test(beforeToken(text, times[0])) || rangeNavigation.test(connector.trim())) &&

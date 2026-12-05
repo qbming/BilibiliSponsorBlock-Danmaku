@@ -168,6 +168,30 @@ describe("B站弹幕空降", () => {
             .toEqual([expect.objectContaining({ end: 724 })]);
     });
 
+    test("prefers the time adjacent to a saved keyword over other numbers in the same comment", () => {
+        const item = { time: 220, text: "528是个好数字，旁边的钟到了6:12" };
+        const rule = { id: "local-good", keyword: "是个好", format: "compact" } as const;
+        expect(detectSuggestions([item], 780, [rule]))
+            .toEqual([expect.objectContaining({ start: 220, end: 328, count: 1 })]);
+        const example = learnFromDanmaku(item, 780, undefined, [rule]);
+        expect(example.range.end).toBe(328);
+        expect(example.choices.map(choice => choice.time)).toEqual([328, 372]);
+        expect(detectSuggestions([{ time: 220, text: "528是个好数字，612是个好数字" }], 780, [rule]))
+            .toEqual([]);
+        expect(detectSuggestions([{ time: 330, text: "528是个好数字，旁边的钟到了6:12" }], 780, [rule]))
+            .toEqual([]);
+    });
+
+    test("a rule with a configured position takes precedence over an unrestricted keyword rule", () => {
+        const item = { time: 220, text: "528是个好数字，612号电梯直达" };
+        const rules = [
+            { id: "local-good", keyword: "是个好", format: "compact" },
+            { id: "elevator", keyword: "号电梯", format: "compact", position: "after" },
+        ] as const;
+        expect(detectSuggestions([item], 780, [...rules]))
+            .toEqual([expect.objectContaining({ start: 220, end: 372 })]);
+    });
+
     test("learns the text beside the chosen timestamp and prefers it over unrelated numbers", () => {
         const item = { time: 160, text: "612号电梯直达" };
         const example = learnFromDanmaku(item, 780);

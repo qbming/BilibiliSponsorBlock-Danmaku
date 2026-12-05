@@ -487,11 +487,15 @@ class PlaybackSession {
             () => {
                 ui.closeEditor();
                 this.tryAutomatic();
-            }, draft => this.commitExample(item, draft, ui), this.rules?.builtIn));
+            }, draft => this.commitExample(item, draft, ui), this.rules?.builtIn, this.rules?.rules));
     }
 
     private async commitExample(item: Danmaku, draft: RuleDraft, ui: PlayerUi): Promise<void> {
-        if (this.ended || this.ui !== ui || !this.mediaReady || this.verifying) throw new Error("视频已切换，请重新选择弹幕。");
+        const video = this.video;
+        const isCurrentPart = () => !this.ended && this.ui === ui && getRoute()?.key === this.route.key;
+        if (!video || !isCurrentPart() || !this.mediaReady || this.verifying) throw new Error("视频已切换，请重新选择弹幕。");
+        const canJumpTo = (time: number) => this.video === video && this.mediaReady && !this.verifying &&
+            video.readyState >= HTMLMediaElement.HAVE_METADATA && Number.isFinite(video.duration) && time <= video.duration;
         let saved: Parameters<typeof saveDanmakuExample>[1];
         if (draft.interval) {
             if (!this.info || !validInterval(draft.interval.start, draft.interval.end, this.duration())) {
@@ -499,15 +503,45 @@ class PlaybackSession {
             }
             saved = { ...draft.interval, cid: this.info.cid, title: this.info.title || document.title };
         }
+        if (draft.jump && (!saved || !canJumpTo(saved.end))) {
+            throw new Error("当前视频还不能跳转，请确认终点后重试。");
+        }
         await saveDanmakuExample(draft.template, saved);
-        if (this.ended || this.ui !== ui) return;
+        if (!isCurrentPart()) return;
         const key = normalize(item.text);
         if (!this.items.some(comment => normalize(comment.text) === key && Math.abs(comment.time - item.time) <= 1)) {
             this.taught.set(`${item.time}:${key}`, item);
         }
-        this.rules = await readRules();
-        if (this.ended || this.ui !== ui || !this.rules.enabled) return;
+        const latest = await readRules().catch(() => undefined);
+        if (!isCurrentPart()) return;
+        if (latest?.enabled === false) {
+            ui.closeEditor();
+            return;
+        }
+        this.rules = latest ?? this.rules;
         this.rebuildRows();
+        if (draft.jump && saved) {
+            const from = video.currentTime;
+            const to = saved.end;
+            if (!canJumpTo(to)) {
+                this.render();
+                ui.closeEditor();
+                ui.flash("规则已保存，当前视频暂时无法跳转。");
+                return;
+            }
+            this.seekPreviewTime = to;
+            video.currentTime = to;
+            this.finish(false);
+            this.tryAutomatic();
+            this.schedule(false);
+            ui.showRuleJump(to, () => {
+                if (!isCurrentPart() || !canJumpTo(from)) return;
+                this.seekPreviewTime = from;
+                video.currentTime = from;
+                this.schedule(false);
+            });
+            return;
+        }
         this.render();
         ui.closeEditor();
         ui.flash(draft.template ? "已保存暗号规则。" : "已保存本集区间。");

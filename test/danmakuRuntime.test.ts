@@ -108,7 +108,7 @@ function startFixture(useXml = false, initialStorage: Record<string, unknown> = 
         const entries: [number, string][] = cid !== "111" ? (index === "1" ? otherParts.get(cid) ?? [] : []) :
             index === "1" ?
             [[100000, "空降7:20"], [101000, "跳过7:20"], [154000, "449国道施工完毕通车"],
-                [154000, "4点47"], [158000, "448号航班即将起飞！"], [195000, "坐地铁 612"]] :
+                [154000, "4点47"], [158000, "448号航班即将起飞！"], [195000, "坐地铁 612"], ...(otherParts.get("111") ?? [])] :
             index === "3" ? [[735000, "广告 12:10–12:40"]] : [];
         return new Response(Uint8Array.from(protobuf(entries)).buffer);
     };
@@ -503,6 +503,59 @@ describe("Packaged extension and playback flow", () => {
             const outside = new env.win.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 250, clientY: 90 });
             env.video.dispatchEvent(outside);
             expect(outside.defaultPrevented).toBe(false);
+        } finally {
+            env.win.close();
+        }
+    });
+
+    test("a saved keyword identifies its adjacent time on entry without teaching the comment", async () => {
+        const env = startFixture(false, {
+            "danmakuHint:good": { id: "good", keyword: "是个好", format: "compact" },
+        });
+        try {
+            env.otherParts.set("111", [[228000, "528是个好数字，旁边的钟到了6:12"]]);
+            await waitFor(() => Boolean(env.shadow()?.textContent.includes("3:48 → 5:28")));
+            expect(env.marks("candidate")).toHaveLength(3);
+            expect(env.shadow().textContent).not.toContain("3:48 → 6:12");
+        } finally {
+            env.win.close();
+        }
+    });
+
+    test("saves and jumps to an edited destination from a right-clicked comment", async () => {
+        const env = startFixture();
+        try {
+            await waitFor(() => env.marks("candidate").length === 2);
+            env.choose("完整播放");
+            env.video.currentTime = 194;
+            const row = env.win.document.querySelector(".danmaku-info-row");
+            row.querySelector("time").textContent = "3:15";
+            const comment = row.querySelector(".danmaku-info-danmaku");
+            comment.setAttribute("title", "612号电梯直达");
+            comment.dispatchEvent(new env.win.MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+            const editor = env.shadow().querySelector('section[aria-label="创建弹幕规则"]');
+            const end = editor.querySelectorAll<HTMLInputElement>(".time-fields input")[1];
+            const jump = [...editor.querySelectorAll("button")].find(button => button.textContent === "保存并跳转");
+            expect(jump.disabled).toBe(false);
+            end.value = "1:00";
+            end.dispatchEvent(new env.win.Event("input"));
+            expect(jump.disabled).toBe(true);
+            end.value = "6:15";
+            end.dispatchEvent(new env.win.Event("input"));
+            expect(jump.disabled).toBe(false);
+            jump.click();
+            await waitFor(() => env.video.currentTime === 375 || Boolean(editor.querySelector(".status.error")),
+                "seek to the saved destination");
+            expect(editor.querySelector(".status.error")?.textContent).toBeUndefined();
+            expect(env.video.currentTime).toBe(375);
+            expect(Object.values(env.saved)).toEqual(expect.arrayContaining([
+                expect.objectContaining({ cid: "111", start: 195, end: 375 }),
+                expect.objectContaining({ keyword: "号电梯", position: "after" }),
+            ]));
+            expect(env.video.paused).toBe(false);
+            expect(env.shadow().textContent).toContain("已保存规则并跳到 6:15");
+            env.choose("撤销");
+            expect(env.video.currentTime).toBe(194);
         } finally {
             env.win.close();
         }

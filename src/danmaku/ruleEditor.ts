@@ -1,10 +1,11 @@
 import type { BuiltInRules } from "./builtInRules";
-import { Danmaku, HintTemplate, Interval, learnFromDanmaku, normalize, teachKeyword } from "./detect";
+import { Danmaku, HintRule, HintTemplate, Interval, learnFromDanmaku, normalize, teachKeyword } from "./detect";
 import { button, element, intervalInputs, timeLabel } from "./ui";
 
 export interface RuleDraft {
     interval?: Interval;
     template?: HintTemplate;
+    jump?: boolean;
 }
 
 export function ruleEditor(
@@ -15,6 +16,7 @@ export function ruleEditor(
     cancel: () => void,
     commit: (draft: RuleDraft) => Promise<void>,
     builtIn?: BuiltInRules,
+    rules?: HintRule[],
 ): DocumentFragment {
     const view = doc.createDocumentFragment();
     const heading = element(doc, "header", "panel-heading");
@@ -29,8 +31,13 @@ export function ruleEditor(
     const sample = element(doc, "div", "card rule-sample");
     sample.append(element(doc, "time", "muted", timeLabel(item.time)), element(doc, "p", "", item.text));
     body.append(sample);
-    const example = learnFromDanmaku(item, duration, builtIn);
+    const example = learnFromDanmaku(item, duration, builtIn, rules);
     const fields = intervalInputs(doc, example.range);
+    const jump = button(doc, "保存并跳转", "primary");
+    jump.hidden = !canSaveEpisode;
+    let submitting = false;
+    const updateJump = () => { jump.disabled = submitting || !fields.read(duration); };
+    fields.onChange(updateJump);
     const choice = element(doc, "select");
     const keyword = element(doc, "input");
     keyword.type = "text";
@@ -91,6 +98,7 @@ export function ruleEditor(
                 ? "相同暗号会与另一条开始或结束提示配对。也可以填好区间，一起保存到本集。"
                 : "填写起点和终点。若这句话在别的视频也有用，可以选择它代表开始或结束。";
         }
+        updateJump();
     };
     if (numeric) {
         reuse.checked = Boolean(reusable);
@@ -117,12 +125,12 @@ export function ruleEditor(
     const footer = element(doc, "footer", "actions");
     const back = button(doc, "取消");
     back.onclick = cancel;
-    const save = button(doc, "保存规则", "primary");
+    const save = button(doc, "保存规则");
     save.type = "submit";
-    footer.append(back, save);
+    footer.append(back, save, jump);
 
-    form.onsubmit = async event => {
-        event.preventDefault();
+    const submitRule = async (jumpNow: boolean) => {
+        if (submitting) return;
         const interval = canSaveEpisode ? fields.read(duration) : null;
         const template = reusable && reuse.checked
             ? teachKeyword(item, example.choices[Number(choice.value)].time, { ...reusable, keyword: keyword.value })
@@ -131,21 +139,30 @@ export function ruleEditor(
         const error = (reuse.checked || marker.value) && (normalize(keyword.value).length < 2 || keyword.value.length > 40)
             ? "请保留 2–40 个字符的暗号。"
             : reuse.checked && !template ? "请从落点旁边选一段原文作为暗号。"
-                : !interval && (!template || numeric && canSaveEpisode) ? "请检查起止时间和视频时长。" : "";
+                : !interval && (jumpNow || !template || numeric && canSaveEpisode) ? "请检查起止时间和视频时长。" : "";
         if (error) {
             status.classList.add("error");
             status.textContent = error;
             return;
         }
-        save.disabled = true;
+        submitting = true;
+        save.disabled = back.disabled = close.disabled = true;
+        updateJump();
         try {
-            await commit({ interval, template });
+            await commit({ interval, template, jump: jumpNow });
         } catch (err) {
             status.classList.add("error");
             status.textContent = err instanceof Error ? err.message : "保存失败，请重试。";
-            save.disabled = false;
+            submitting = false;
+            save.disabled = back.disabled = close.disabled = false;
+            updateJump();
         }
     };
+    form.onsubmit = event => {
+        event.preventDefault();
+        void submitRule(false);
+    };
+    jump.onclick = () => { void submitRule(true); };
     form.append(body, footer);
     view.append(heading, form);
     return view;

@@ -471,6 +471,10 @@ export class PlayerUi {
         this.showPlaybackToast(`已自动同意跳过 ${count} 个区间`, "取消本次跳过", cancel, true);
     }
 
+    showRuleJump(time: number, undo: () => void): void {
+        this.showPlaybackToast(`已保存规则并跳到 ${timeLabel(time)}`, "撤销", undo, false);
+    }
+
     private showPlaybackToast(message: string, label: string, onAction: () => void, nearTitle: boolean): void {
         this.clearToast();
         const action = button(this.doc, label, "ghost");
