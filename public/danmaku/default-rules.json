@@ -2,26 +2,143 @@
     "version": 1,
     "builtIn": {
         "navigation": [
-            "空降", "空降到", "空降至", "传送", "传送到", "传送至",
-            "跳到", "跳过", "跳至", "进度条", "降落", "降落到", "降落至",
-            "指路", "快进", "快进到", "快进至"
+            "空降",
+            "空降到",
+            "空降至",
+            "传送",
+            "传送到",
+            "传送至",
+            "跳到",
+            "跳过",
+            "跳至",
+            "进度条",
+            "降落",
+            "降落到",
+            "降落至",
+            "指路",
+            "快进",
+            "快进到",
+            "快进至"
         ],
-        "rangeNavigation": ["跳到", "跳至"],
-        "adLabels": ["广告", "赞助", "恰饭", "商单", "口播"],
-        "adStartSuffixes": ["开始", "来了", "时间到了"],
-        "adEndSuffixes": ["结束", "完毕", "完了", "走了"],
-        "adLandingSuffixes": ["到", "至", "结束", "完", "完毕", "完了"],
-        "adSkipVerbs": ["跳过"],
-        "standaloneStarts": ["开始恰饭"],
-        "standaloneEnds": ["正片开始", "回到正片"],
-        "mainContentCues": ["正片", "回到正片"],
-        "compactPrefixes": ["航班", "国道", "正片", "正片在", "正片从", "广告到", "广告至"],
-        "numberedCodes": ["航班", "飞船", "列车", "工程师", "公交", "巴士"],
-        "compactSuffixes": ["国道", "高速", "次列车", "号线"],
-        "negations": ["别", "不要", "勿", "不能", "不用", "不许", "不建议", "不想"],
-        "negatedActions": ["跳", "快进", "空降"],
-        "questionEndings": ["吗", "么", "呢"]
+        "rangeNavigation": [
+            "跳到",
+            "跳至"
+        ],
+        "adLabels": [
+            "广告",
+            "赞助",
+            "恰饭",
+            "商单",
+            "口播"
+        ],
+        "adStartSuffixes": [
+            "开始",
+            "来了",
+            "时间到了"
+        ],
+        "adEndSuffixes": [
+            "结束",
+            "完毕",
+            "完了",
+            "走了"
+        ],
+        "adLandingSuffixes": [
+            "到",
+            "至",
+            "结束",
+            "完",
+            "完毕",
+            "完了"
+        ],
+        "adSkipVerbs": [
+            "跳过"
+        ],
+        "standaloneStarts": [
+            "开始恰饭"
+        ],
+        "standaloneEnds": [
+            "正片开始",
+            "回到正片"
+        ],
+        "mainContentCues": [
+            "正片",
+            "回到正片"
+        ],
+        "compactPrefixes": [
+            "航班",
+            "国道",
+            "正片",
+            "正片在",
+            "正片从",
+            "广告到",
+            "广告至"
+        ],
+        "numberedCodes": [
+            "航班",
+            "飞船",
+            "列车",
+            "工程师",
+            "公交",
+            "巴士"
+        ],
+        "compactSuffixes": [
+            "国道",
+            "高速",
+            "次列车",
+            "号线"
+        ],
+        "negations": [
+            "别",
+            "不要",
+            "勿",
+            "不能",
+            "不用",
+            "不许",
+            "不建议",
+            "不想"
+        ],
+        "negatedActions": [
+            "跳",
+            "快进",
+            "空降"
+        ],
+        "questionEndings": [
+            "吗",
+            "么",
+            "呢"
+        ]
     },
-    "rules": [],
+    "rules": [
+        {
+            "id": "220ba6e6-024f-4a01-9773-1394b8965b0c",
+            "keyword": "工程",
+            "format": "compact"
+        },
+        {
+            "id": "3b7422f6-bfc5-474d-82e3-5f23fd85bff6",
+            "keyword": "高速",
+            "format": "compact"
+        },
+        {
+            "id": "56a591be-1f17-4567-b1dd-85ef202a576f",
+            "keyword": "是个好",
+            "format": "compact"
+        },
+        {
+            "id": "6c27aa8b-16d4-4844-9fd3-096b9408fb35",
+            "keyword": "号工程",
+            "format": "compact"
+        },
+        {
+            "id": "8849ab68-138f-44af-bf2b-b242f28f0aa4",
+            "keyword": "国道",
+            "format": "compact"
+        },
+        {
+            "id": "d33c934a-8954-442d-8b34-04814a437407",
+            "keyword": "警员",
+            "format": "compact"
+        }
+    ],
     "intervals": []
 }
