@@ -2,9 +2,10 @@ import { describe, expect, test } from "@jest/globals";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import * as packagedRules from "../public/danmaku/default-rules.json";
+import * as packagedRules from "./fixtures/danmaku-default-rules.json";
 
 const { JSDOM } = require("jsdom");
+const extensionDir = "dist-test";
 const videoUrl = "https://www.bilibili.com/video/BV1xx411c7mD/";
 const fixture = `<header id="bili-header"><nav class="bili-header__bar">B 站导航</nav></header>
     <div id="viewbox_report"><h1 class="video-title">测试视频</h1></div>
@@ -44,7 +45,7 @@ function startFixture(useXml = false, initialStorage: Record<string, unknown> = 
     const dom = new JSDOM(markup, { url: videoUrl, runScripts: "outside-only" });
     const win = dom.window;
     const style = win.document.createElement("style");
-    style.textContent = readFileSync("dist/danmaku/decorations.css", "utf8");
+    style.textContent = readFileSync(extensionDir + "/danmaku/decorations.css", "utf8");
     win.document.head.append(style);
     const saved: Record<string, unknown> = { ...initialStorage };
     let openedSettings = 0;
@@ -112,7 +113,7 @@ function startFixture(useXml = false, initialStorage: Record<string, unknown> = 
         return new Response(Uint8Array.from(protobuf(entries)).buffer);
     };
 
-    runInNewContext(readFileSync("dist/js/background.js", "utf8"), {
+    runInNewContext(readFileSync(extensionDir + "/js/background.js", "utf8"), {
         chrome, fetch: fetchFixture, AbortController, Response, URLSearchParams, TextDecoder, Uint8Array, setTimeout, clearTimeout,
     });
     win.chrome = chrome;
@@ -160,8 +161,8 @@ function startFixture(useXml = false, initialStorage: Record<string, unknown> = 
     win.postMessage = data => {
         queueMicrotask(() => win.dispatchEvent(new win.MessageEvent("message", { data, source: win })));
     };
-    win.eval(readFileSync("dist/js/document.js", "utf8"));
-    win.eval(readFileSync("dist/js/content.js", "utf8"));
+    win.eval(readFileSync(extensionDir + "/js/document.js", "utf8"));
+    win.eval(readFileSync(extensionDir + "/js/content.js", "utf8"));
     const shadow = () => win.document.querySelector("[data-danmaku-air]")?.shadowRoot as ShadowRoot | undefined;
     const choose = (label: string | RegExp) => {
         const buttons = [...win.document.querySelectorAll(".danmaku-air-trigger, .danmaku-air-title-toast button"),
@@ -313,14 +314,14 @@ describe("Packaged extension and playback flow", () => {
 
     test("manages keyword rules in the packaged options page and uses them in the player", async () => {
         const env = startFixture();
-        const options = new JSDOM(readFileSync("dist/danmaku/options.html", "utf8"), {
+        const options = new JSDOM(readFileSync(extensionDir + "/danmaku/options.html", "utf8"), {
             url: "chrome-extension://fixture/danmaku/options.html",
             runScripts: "outside-only",
         }).window;
         try {
             options.chrome = env.chrome;
             Object.defineProperty(options.crypto, "randomUUID", { value: randomUUID });
-            options.eval(readFileSync("dist/js/options.js", "utf8"));
+            options.eval(readFileSync(extensionDir + "/js/options.js", "utf8"));
             options.document.querySelector("#keyword").value = "地铁";
             options.document.querySelector("#rule-form").dispatchEvent(new options.Event("submit", { cancelable: true }));
             await waitFor(() => options.document.querySelector("#rules").textContent.includes("地铁"), "saved keyword");

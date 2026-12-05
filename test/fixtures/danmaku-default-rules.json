@@ -1,0 +1,23 @@
+{
+    "version": 1,
+    "builtIn": {
+        "navigation": ["空降", "空降到", "跳过"],
+        "rangeNavigation": ["跳到"],
+        "adLabels": ["广告", "恰饭"],
+        "adStartSuffixes": ["开始", "来了"],
+        "adEndSuffixes": ["结束"],
+        "adLandingSuffixes": ["到", "结束"],
+        "adSkipVerbs": ["跳过"],
+        "standaloneStarts": ["开始恰饭"],
+        "standaloneEnds": ["回到正片"],
+        "mainContentCues": ["正片"],
+        "compactPrefixes": ["航班"],
+        "numberedCodes": ["航班", "工程师"],
+        "compactSuffixes": ["国道", "次列车"],
+        "negations": ["不要"],
+        "negatedActions": ["跳", "空降"],
+        "questionEndings": ["吗", "么", "呢"]
+    },
+    "rules": [],
+    "intervals": []
+}

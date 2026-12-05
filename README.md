@@ -41,7 +41,7 @@ npm ci
 npm run build:chrome
 ```
 
-构建后加载 `dist/`。运行 `npm test` 执行测试。
+构建后加载 `dist/`。运行 `npm test` 时，测试会使用独立的规则样例，仓库里的默认规则可以照常修改。
 
 ## 许可与致谢
 

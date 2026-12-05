@@ -82,7 +82,7 @@ let requests: string[];
 
 test.beforeEach(async () => {
     profile = await mkdtemp(join(tmpdir(), "danmaku-air-"));
-    const extension = resolve("dist");
+    const extension = resolve("dist-test");
     context = await chromium.launchPersistentContext(profile, {
         channel: "chromium",
         executablePath: process.env.DANMAKU_CHROMIUM,

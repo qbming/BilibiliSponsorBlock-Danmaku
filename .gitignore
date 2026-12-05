@@ -5,6 +5,7 @@ node_modules
 web-ext-artifacts
 .vscode/
 dist/
+dist-test/
 safari/
 tmp/
 .DS_Store

@@ -27,16 +27,17 @@ npm run build:dev
 
 ## 运行离线回归
 
-运行以下命令，先构建，再执行排除了 `@real` 和 `@local-server` 的用例。
+运行以下命令，构建到 `dist-test/`，然后执行弹幕版的离线用例。测试构建从 `test/fixtures/danmaku-default-rules.json` 读取样例规则。
 
 ```bash
 npm run test:e2e
 ```
 
-如果已经构建当前代码，直接选择需要验证的文件。
+单独构建或运行弹幕版离线用例时，可以使用以下命令。
 
 ```bash
-npx playwright test e2e/skip-rules.spec.ts e2e/rule-settings.spec.ts
+npm run build:test
+npx playwright test e2e/danmaku-air.spec.ts
 ```
 
 查看当前用例清单和数量，不依赖文档中的历史测试结果。

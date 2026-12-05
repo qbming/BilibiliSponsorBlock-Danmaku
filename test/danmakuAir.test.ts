@@ -1,5 +1,5 @@
 import { describe, expect, jest, test } from "@jest/globals";
-import * as packagedRules from "../public/danmaku/default-rules.json";
+import * as packagedRules from "./fixtures/danmaku-default-rules.json";
 import { detectSuggestions, learnFromDanmaku, mergeIntervals, teachKeyword } from "../src/danmaku/detect";
 import { decodeDanmaku } from "../src/danmaku/protobuf";
 import { exportDefaultRules, mergeRuleStorage, parseDefaultRules } from "../src/danmaku/storage";
