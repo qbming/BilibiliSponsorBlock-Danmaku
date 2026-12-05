@@ -26,8 +26,15 @@ button.danmaku-air-trigger {
     flex: 0 0 auto;
     align-items: center;
     gap: 4px;
-    min-height: 26px;
-    padding: 4px 7px;
+    box-sizing: border-box;
+    align-self: center;
+    justify-content: center;
+    vertical-align: middle;
+    min-height: 0;
+    height: 24px;
+    width: auto;
+    margin: 0;
+    padding: 0 7px;
     border: 0;
     border-radius: 5px;
     background: transparent;
@@ -65,4 +72,36 @@ button.danmaku-air-trigger[data-loading="true"]::after { background: #adb7bf; }
     flex: 0 1 388px;
     min-width: 0;
     width: 100%;
+}
+
+.danmaku-air-title-toast {
+    position: fixed;
+    z-index: 20;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: calc(100vw - 20px);
+    box-sizing: border-box;
+    padding: 3px 7px;
+    border: 1px solid rgba(255, 255, 255, .2);
+    border-radius: 7px;
+    background: rgba(24, 25, 28, .76);
+    color: #fff;
+    pointer-events: none;
+    white-space: nowrap;
+    font: 12px/1.35 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+.danmaku-air-title-toast > button {
+    padding: 2px 5px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: #a2e9ff;
+    cursor: pointer;
+    font: inherit;
+    pointer-events: auto;
+}
+.danmaku-air-title-toast > button:hover,
+.danmaku-air-title-toast > button:focus-visible {
+    background: rgba(255, 255, 255, .15);
 }

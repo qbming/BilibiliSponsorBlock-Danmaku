@@ -140,7 +140,7 @@ async function expectPlaybackTime(video: Locator, time: number): Promise<void> {
         element.seeking ? Infinity : Math.abs(element.currentTime - target), time)).toBeLessThan(1);
 }
 
-test("holds autoplay, scans across an empty block, reviews and undoes a skip", async () => {
+test("holds autoplay, reviews a skip, honors manual seeking and can undo", async () => {
     const video = await openPlayer();
     await expect(page.locator("#danmukuBox").getByRole("heading", { name: "播放前确认跳过区间" })).toBeVisible();
     await expect(page.locator(".bpx-player-control-bottom-right").getByRole("button", { name: "弹幕空降", exact: true })).toBeVisible();
@@ -156,9 +156,13 @@ test("holds autoplay, scans across an empty block, reviews and undoes a skip", a
     await panel.getByRole("button", { name: /按所选跳过/ }).click();
     await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(false);
     await video.evaluate((element: HTMLVideoElement) => { element.currentTime = 155; });
+    await expectPlaybackTime(video, 155);
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) =>
+        !element.seeking && element.currentTime > 155.1 && element.currentTime < 157)).toBe(true);
+    await video.evaluate((element: HTMLVideoElement) => { element.currentTime = 153.5; });
     await expectPlaybackTime(video, 288);
     await page.getByRole("button", { name: "撤销", exact: true }).click();
-    await expectPlaybackTime(video, 155);
+    await expectPlaybackTime(video, 154);
     await video.evaluate((element: HTMLVideoElement) => { element.currentTime = 738; });
     await expectPlaybackTime(video, 738);
 });

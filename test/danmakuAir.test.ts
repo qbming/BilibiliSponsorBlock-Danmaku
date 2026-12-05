@@ -66,6 +66,21 @@ describe("B站弹幕空降", () => {
         ], 600)).toEqual([]);
     });
 
+    test("prefers corroborated evidence to an earlier single cue for the same landing", () => {
+        const early = { time: 100, text: "空客A321客机正在等你们等机中…" };
+        const corroborated = [
+            { time: 133.9, text: "我是第321号工程师" },
+            { time: 136.2, text: "G321次列车即将发车" },
+        ];
+        const rules = [{ id: "plane", keyword: "客机", format: "compact", position: "after" }] as const;
+        expect(detectSuggestions([early], 360, [...rules]))
+            .toEqual([expect.objectContaining({ start: 100, end: 201 })]);
+        expect(detectSuggestions([early, ...corroborated], 360, [...rules]))
+            .toEqual([{ start: 135, end: 201, kind: "inferred", evidence: corroborated, count: 2 }]);
+        expect(detectSuggestions([early, ...corroborated, { time: 153, text: "广告 2:32–3:21" }], 360, [...rules]))
+            .toEqual([expect.objectContaining({ start: 152, end: 201, kind: "explicit" })]);
+    });
+
     test("uses local keyword rules, with distinct numeric format choices", () => {
         const item = { time: 25, text: "坐地铁 １２０４" };
         expect(detectSuggestions([item], 960, [{ id: "one", keyword: "地铁", format: "compact" }]))

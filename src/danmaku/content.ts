@@ -1,7 +1,7 @@
 import { getPlayerSurfaces, observePlayerSurfaces } from "../player/PlayerSurface";
 import { getPropertyFromWindow } from "../utils/injectedScriptMessageUtils";
 import { sendExtensionRequest, scanDanmaku, SEGMENT_SECONDS, validCid, validVideoId, VideoInfo } from "./api";
-import { Danmaku, detectSuggestions, Interval, mergeIntervals, normalize, validInterval } from "./detect";
+import { Danmaku, detectSuggestions, Interval, mergeIntervals, normalize, sameLanding, validInterval } from "./detect";
 import { pickNativeDanmaku } from "./nativeDanmaku";
 import { PlayerDecorations, TrackMark } from "./playerDecorations";
 import { PlayerTab, PlayerUi, ReviewRow } from "./playerUi";
@@ -69,6 +69,8 @@ class PlaybackSession {
     private coverage: Awaited<ReturnType<typeof scanDanmaku>>["coverage"] = "unavailable";
     private approved: Interval[] = [];
     private preview: Interval[];
+    private seekPreviewTime?: number;
+    private skipDestination?: number;
     // A scan timeout releases playback, but only a user decision overrides
     // automatic approval when suggestions arrive later in the same video.
     private decided = false;
@@ -167,11 +169,14 @@ class PlaybackSession {
     attach(video: HTMLVideoElement): void {
         if (video !== this.video) {
             clearTimeout(this.skipTimer);
+            this.seekPreviewTime = undefined;
+            this.skipDestination = undefined;
             this.video = video;
             if (video !== this.previousVideo) this.mediaReady = true;
             if (!video.paused && video.currentTime > 1 && this.mediaReady) this.playbackStarted = true;
         }
         if (this.previousSrc && video.currentSrc && video.currentSrc !== this.previousSrc) this.mediaReady = true;
+        if (video.ownerDocument.readyState === "loading") return;
         this.syncDecorations();
         if (this.ui?.host.ownerDocument === video.ownerDocument) {
             this.ui.attach(video);
@@ -234,7 +239,7 @@ class PlaybackSession {
     }
 
     private syncDecorations(): void {
-        if (!this.video) return;
+        if (!this.video || this.video.ownerDocument.readyState === "loading") return;
         let marks: TrackMark[] = [];
         if (this.rules?.enabled !== false && this.mediaReady && !this.verifying) {
             if (this.approved.length) {
@@ -270,7 +275,15 @@ class PlaybackSession {
             validInterval(range.start, range.end, duration)).map(range => ({ ...range, kind: "saved" }));
         const drafts: ReviewRow[] = this.legacy.filter(range => validInterval(range.start, range.end, duration))
             .map(range => ({ ...range, kind: "draft" }));
-        const matches = detectSuggestions(this.searchableItems(), duration, this.rules.rules);
+        const matches = detectSuggestions(this.searchableItems(), duration, this.rules.rules).filter(match => {
+            const manual = saved.find(rule => sameLanding(rule, match) && rule.start < match.end && match.start < rule.end);
+            if (!manual) return true;
+            if (Math.abs(manual.start - match.start) <= 1) {
+                manual.evidence = match.evidence;
+                manual.count = match.count;
+            }
+            return false;
+        });
         const rows: ReviewRow[] = [...saved, ...drafts, ...matches];
         this.rows = rows.sort((a, b) => a.start - b.start).reduce<ReviewRow[]>((result, row) => {
             const same = result.find(other => Math.abs(row.start - other.start) <= 1 && Math.abs(row.end - other.end) <= 1);
@@ -479,16 +492,35 @@ class PlaybackSession {
         this.render();
     }
 
+    onSeeking(video: HTMLVideoElement): void {
+        if (this.video !== video || this.verifying || !this.mediaReady) return;
+        const time = video.currentTime;
+        const ownJump = this.skipDestination !== undefined && Math.abs(time - this.skipDestination) < 0.1;
+        this.skipDestination = undefined;
+        if (!ownJump) this.seekPreviewTime = time;
+        this.schedule(false);
+    }
+
     schedule(allowSeek: boolean): void {
         clearTimeout(this.skipTimer);
         const video = this.video;
         if (!video || !this.mediaReady || this.verifying || !this.approved.length || !Number.isFinite(video.duration) || video.ended) return;
+        if (video.seeking) return;
         const now = video.currentTime;
-        const range = this.approved.find(item => now < item.end && validInterval(item.start, item.end, video.duration));
+        // A seek into an approved range lets the viewer watch until they leave it.
+        const seekTime = this.seekPreviewTime;
+        let previewed = seekTime === undefined ? undefined : this.approved.find(item => item.start <= seekTime && seekTime < item.end);
+        if (previewed && (now < previewed.start || now >= previewed.end)) {
+            this.seekPreviewTime = undefined;
+            previewed = undefined;
+        }
+        const range = this.approved.find(item => item !== previewed && now < item.end &&
+            validInterval(item.start, item.end, video.duration));
         if (!range) return;
         if (now >= range.start) {
             if (!allowSeek || (video.paused && this.playbackStarted)) return;
             this.skipped.add(range);
+            this.skipDestination = range.end;
             video.currentTime = range.end;
             this.syncDecorations();
             this.ui?.showSkip(now, range.end, () => {
@@ -498,7 +530,7 @@ class PlaybackSession {
                 video.currentTime = now;
                 this.render();
                 this.schedule(false);
-            });
+            }, this.automaticDecision);
             return;
         }
         if (!video.paused && video.playbackRate > 0) {
@@ -586,12 +618,14 @@ function onMedia(event: Event): void {
         void verifyManifest(video);
     } else if (event.type === "play" || event.type === "playing") {
         session.onPlay(video);
+    } else if (event.type === "seeking") {
+        session.onSeeking(video);
     } else {
         session.schedule(event.type !== "pause" && event.type !== "waiting");
     }
 }
 
-const mediaEvents = ["play", "playing", "pause", "waiting", "timeupdate", "seeking", "ratechange", "loadstart", "loadedmetadata"];
+const mediaEvents = ["play", "playing", "pause", "waiting", "timeupdate", "seeking", "seeked", "ratechange", "loadstart", "loadedmetadata"];
 function onContext(event: MouseEvent): void {
     if (!bound || getRoute()?.key !== session?.route.key) refresh();
     if (!session?.onDanmakuContext(event)) return;
@@ -606,6 +640,7 @@ observePlayerSurfaces(surface => {
         surface.window.removeEventListener("contextmenu", onContext, true);
     };
 });
+document.addEventListener("DOMContentLoaded", refresh, { once: true });
 document.addEventListener("fullscreenchange", refresh);
 window.addEventListener("popstate", refresh);
 const navigation = (window as Window & { navigation?: EventTarget }).navigation;

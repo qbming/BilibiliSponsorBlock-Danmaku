@@ -3,8 +3,9 @@ import * as settingsStyles from "../../public/danmaku/pages.css";
 import * as styles from "../../public/danmaku/player.css";
 import type { Danmaku, Interval } from "./detect";
 import { mergeIntervals } from "./detect";
-import { findPlayerDock } from "./playerDock";
+import { findPlayerDock, PlayerDock } from "./playerDock";
 import { mountRuleSettings } from "./ruleSettings";
+import { mountTitleToast } from "./titleToast";
 import { button, element, intervalInputs, timeLabel } from "./ui";
 
 export interface ReviewRow extends Interval {
@@ -56,7 +57,9 @@ export class PlayerUi {
     private readonly editor: HTMLElement;
     private readonly toast: HTMLElement;
     private cleanupSettings?: () => void;
+    private cleanupTitleToast?: () => void;
     private toastTimer?: ReturnType<typeof setTimeout>;
+    private dock?: PlayerDock;
     private selected: PlayerTab = "review";
     private enabled = true;
     private dismiss: () => void;
@@ -129,20 +132,34 @@ export class PlayerUi {
     }
 
     attach(video: HTMLVideoElement): void {
-        const dock = findPlayerDock(video);
-        if (!dock) return;
-        if (!dock.sidebar || !dock.controls) {
-            if (dock.stage.nextElementSibling !== this.underPlayer) dock.stage.after(this.underPlayer);
-        }
+        this.dock = findPlayerDock(video) ?? undefined;
+        this.placeUi();
+    }
+
+    private placeUi(): void {
+        const dock = this.dock;
+        if (!dock?.stage.isConnected) return;
+        const panelVisible = this.isOpen || !this.toast.hidden;
+        const needsUnderPlayer = !dock.controls || panelVisible && !dock.sidebar;
+        if (needsUnderPlayer && dock.stage.nextElementSibling !== this.underPlayer) dock.stage.after(this.underPlayer);
+
         const controls = dock.controls ?? this.underPlayer;
+        this.trigger.classList.toggle("bpx-player-ctrl-btn", Boolean(dock.controls));
         if (this.trigger.parentElement !== controls) controls.prepend(this.trigger);
         const target = dock.sidebar ?? this.underPlayer;
-        if (this.host.parentElement !== target) target.prepend(this.host);
-        if (!this.underPlayer.childElementCount) this.underPlayer.remove();
+        // A closed panel stays detached so the site's own sidebar and top bars
+        // can hydrate or reflow with their original children.
+        if (panelVisible) {
+            if (this.host.parentElement !== target) target.prepend(this.host);
+        } else {
+            this.host.remove();
+        }
+        if (!needsUnderPlayer) this.underPlayer.remove();
     }
 
     destroy(): void {
-        clearTimeout(this.toastTimer);
+        this.dock = undefined;
+        this.clearToast();
         this.cleanupSettings?.();
         this.trigger.remove();
         this.host.remove();
@@ -150,8 +167,10 @@ export class PlayerUi {
     }
 
     get isAvailable(): boolean {
+        if (!this.dock?.stage.isConnected) return false;
         const fullscreen = this.doc.fullscreenElement;
-        return this.host.isConnected && (!fullscreen || fullscreen.contains(this.host));
+        const parent = this.dock.sidebar ?? this.dock.stage.parentElement;
+        return !fullscreen || fullscreen.contains(parent);
     }
 
     get isOpen(): boolean { return !this.panel.hidden; }
@@ -177,6 +196,7 @@ export class PlayerUi {
         this.reviewTab.setAttribute("aria-pressed", String(this.selected === "review"));
         this.settingsTab.setAttribute("aria-pressed", String(this.selected === "settings"));
         this.trigger.setAttribute("aria-expanded", String(open));
+        this.placeUi();
         if (moveFocus) {
             if (!open) this.trigger.focus();
             else if (!this.isEditing) this.close.focus();
@@ -206,11 +226,20 @@ export class PlayerUi {
         this.setOpen(true, true);
     }
 
-    flash(message: string): void {
+    private clearToast(): void {
         clearTimeout(this.toastTimer);
+        this.cleanupTitleToast?.();
+        this.cleanupTitleToast = undefined;
+        this.toast.hidden = true;
+        this.placeUi();
+    }
+
+    flash(message: string): void {
+        this.clearToast();
         this.toast.textContent = message;
         this.toast.hidden = false;
-        this.toastTimer = setTimeout(() => { this.toast.hidden = true; }, 4000);
+        this.placeUi();
+        this.toastTimer = setTimeout(() => this.clearToast(), 4000);
     }
 
     render(view: PlayerView, actions: Actions): void {
@@ -433,15 +462,21 @@ export class PlayerUi {
         return area;
     }
 
-    showSkip(from: number, to: number, undo: () => void): void {
-        clearTimeout(this.toastTimer);
+    showSkip(from: number, to: number, undo: () => void, automatic = false): void {
+        this.clearToast();
         const revert = button(this.doc, "撤销", "ghost");
-        revert.onclick = () => {
-            this.toast.hidden = true;
+        revert.onclick = event => {
+            event.stopPropagation();
+            this.clearToast();
             undo();
         };
-        this.toast.replaceChildren(this.doc.createTextNode(`已跳过 ${timeLabel(from)} → ${timeLabel(to)}`), revert);
-        this.toast.hidden = false;
-        this.toastTimer = setTimeout(() => { this.toast.hidden = true; }, 6500);
+        const message = `${automatic ? "已自动跳过" : "已跳过"} ${timeLabel(from)} → ${timeLabel(to)}`;
+        if (automatic) this.cleanupTitleToast = mountTitleToast(this.doc, message, revert);
+        if (!this.cleanupTitleToast) {
+            this.toast.replaceChildren(this.doc.createTextNode(message), revert);
+            this.toast.hidden = false;
+            this.placeUi();
+        }
+        this.toastTimer = setTimeout(() => this.clearToast(), 6500);
     }
 }

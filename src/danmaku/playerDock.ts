@@ -1,4 +1,4 @@
-import { getControls, getPlayerContainer } from "../utils/pageUtils";
+import { getControls, getLeftControls, getPlayerContainer } from "../utils/pageUtils";
 
 export interface PlayerDock {
     stage: HTMLElement;
@@ -13,7 +13,7 @@ export function findPlayerDock(video: HTMLVideoElement): PlayerDock | null {
         video.closest<HTMLElement>(".bpx-player-video-area");
     if (!stage?.parentElement) return null;
 
-    const controls = getControls(player) ?? player?.querySelector<HTMLElement>(".bpx-player-control-bottom") ?? null;
+    const controls = getControls(player) ?? getLeftControls(player);
     const playerBounds = stage.getBoundingClientRect();
     const danmakuBox = doc.querySelector<HTMLElement>("#danmukuBox");
     const sideboxes = [...doc.querySelectorAll<HTMLElement>("#right-container, .right-container")];

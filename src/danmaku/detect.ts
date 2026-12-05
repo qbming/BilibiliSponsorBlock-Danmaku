@@ -28,6 +28,41 @@ interface Hint extends Interval {
     item: Danmaku;
     weight: number;
     explicitRange: boolean;
+    pairedBoundary?: boolean;
+}
+
+interface Proposal {
+    suggestion: Suggestion;
+    weight: number;
+    pairedBoundary: boolean;
+}
+
+const landingTolerance = 3;
+
+export function sameLanding(left: Interval, right: Interval): boolean {
+    return Math.abs(left.end - right.end) <= landingTolerance;
+}
+
+function pickStart(proposals: Proposal[]): Suggestion[] {
+    // Competing start clusters are alternatives for a common destination.
+    // Support from several different comments outranks any single learned cue.
+    proposals.sort((a, b) =>
+        Number(b.suggestion.kind === "explicit") - Number(a.suggestion.kind === "explicit") ||
+        Number(b.pairedBoundary) - Number(a.pairedBoundary) ||
+        b.suggestion.count - a.suggestion.count ||
+        b.weight - a.weight ||
+        b.suggestion.start - a.suggestion.start ||
+        a.suggestion.end - b.suggestion.end);
+    const chosen = new Map<number, Suggestion>();
+    for (const { suggestion } of proposals) {
+        const bucket = Math.floor(suggestion.end / landingTolerance);
+        if ([bucket - 1, bucket, bucket + 1].some(index => {
+            const existing = chosen.get(index);
+            return existing && sameLanding(existing, suggestion);
+        })) continue;
+        chosen.set(bucket, suggestion);
+    }
+    return [...chosen.values()].sort((a, b) => a.start - b.start);
 }
 
 const number = "[0-9零〇一二两三四五六七八九十]{1,3}";
@@ -242,15 +277,15 @@ export function detectSuggestions(items: Danmaku[], duration: number, rules: Hin
     for (const finish of ends) {
         while (startIndex < starts.length && starts[startIndex].time <= finish.time - 5) marker = starts[startIndex++];
         if (!marker || marker.time <= lastEnd || finish.time - marker.time > 360) continue;
-        hints.push({ item: marker, start: marker.time, end: finish.time, weight: 2, explicitRange: false });
-        hints.push({ item: finish, start: marker.time, end: finish.time, weight: 2, explicitRange: false });
+        hints.push({ item: marker, start: marker.time, end: finish.time, weight: 2, explicitRange: false, pairedBoundary: true });
+        hints.push({ item: finish, start: marker.time, end: finish.time, weight: 2, explicitRange: false, pairedBoundary: true });
         lastEnd = finish.time;
     }
 
     // Sort by target first; a bounded cluster prevents a chain of unrelated times
     // from becoming one suggestion. Bucket by posting time to keep searches local.
     const groups = new Map<string, Hint[][]>();
-    const suggestions: Suggestion[] = [];
+    const proposals: Proposal[] = [];
     hints.sort((a, b) => b.weight - a.weight || a.end - b.end || a.start - b.start);
     const groupList: Hint[][] = [];
     for (const hint of hints) {
@@ -260,7 +295,7 @@ export function detectSuggestions(items: Danmaku[], duration: number, rules: Hin
         for (let end = targetBucket - 1; end <= targetBucket + 1 && !match; end++) {
             for (let start = startBucket - 1; start <= startBucket + 1 && !match; start++) {
                 match = groups.get(`${end}:${start}`)?.find(([anchor]) =>
-                    Math.abs(anchor.end - hint.end) <= 3 && Math.abs(anchor.start - hint.start) <= 15);
+                    sameLanding(anchor, hint) && Math.abs(anchor.start - hint.start) <= 15);
             }
         }
         if (match) {
@@ -292,13 +327,17 @@ export function detectSuggestions(items: Danmaku[], duration: number, rules: Hin
             : closestStart(starts, inferred);
         const start = exact?.start ?? Math.floor(nearbyStart);
         if (!validInterval(start, end, duration, 5)) continue;
-        suggestions.push({
-            start, end, kind: exact ? "explicit" : "inferred",
-            evidence: unique.slice(0, 8).map(entry => entry.item).sort((a, b) => a.time - b.time),
-            count: unique.length,
+        proposals.push({
+            suggestion: {
+                start, end, kind: exact ? "explicit" : "inferred",
+                evidence: unique.slice(0, 8).map(entry => entry.item).sort((a, b) => a.time - b.time),
+                count: unique.length,
+            },
+            weight: unique.reduce((total, hint) => total + hint.weight, 0),
+            pairedBoundary: unique.filter(hint => hint.pairedBoundary).length >= 2,
         });
     }
-    return suggestions.sort((a, b) => a.start - b.start);
+    return pickStart(proposals);
 }
 
 function closestStart(markers: Danmaku[], time: number): number {
