@@ -1,50 +1,55 @@
-import { test, expect, chromium, BrowserContext, Page } from "@playwright/test";
+import { test, expect, chromium, BrowserContext, Locator, Page } from "@playwright/test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 
 const videoUrl = "https://www.bilibili.com/video/BV1xx411c7mD/";
+const mediaPath = "/__danmaku-test__/playback.webm";
 const fixture = `
 <!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>弹幕测试视频</title>
 <body><h1>弹幕测试视频</h1><div id="bilibili-player" style="width: 860px">
 <div class="bpx-player-video-area" style="width:100%;height:470px;background:#101116;position:relative">
-<video width="860" height="470"></video></div></div>
+<video width="860" height="470" muted preload="auto"></video></div></div>
 <script>
     const video = document.querySelector("video");
-    let paused = true;
-    let time = 0;
-    Object.defineProperties(video, {
-        duration: { get: () => 780 },
-        readyState: { get: () => 4 },
-        paused: { get: () => paused },
-        currentTime: {
-            get: () => time,
-            set: value => { time = value; video.dispatchEvent(new Event("seeking")); }
-        },
-        currentSrc: { get: () => "fixture:" + location.search }
+    // The extension runs in an isolated world. Use native media state shared
+    // by both worlds, including real play, pause and seeking events.
+    const clip = fetch("${mediaPath}").then(response => {
+        if (!response.ok) throw new Error("Could not load playback fixture");
+        return response.blob();
     });
-    video.play = async () => {
-        if (paused) {
-            paused = false;
-            video.dispatchEvent(new Event("play"));
-            if (!paused) video.dispatchEvent(new Event("playing"));
+    let clipUrl = "";
+    async function loadClip() {
+        const blob = await clip;
+        if (clipUrl) URL.revokeObjectURL(clipUrl);
+        clipUrl = URL.createObjectURL(blob);
+        const listeners = new AbortController();
+        try {
+            const ready = new Promise((resolve, reject) => {
+                video.addEventListener("loadedmetadata", resolve, { signal: listeners.signal });
+                video.addEventListener("error", () => reject(new Error("Playback fixture is not playable")), { signal: listeners.signal });
+            });
+            video.src = clipUrl;
+            await ready;
+        } finally {
+            listeners.abort();
         }
-    };
-    video.pause = () => {
-        if (!paused) {
-            paused = true;
-            video.dispatchEvent(new Event("pause"));
-        }
-    };
-    window.changePart = () => {
-        history.pushState({}, "", "?p=2");
+        video.playbackRate = 0.25;
+    }
+
+    for (const eventType of ["play", "pause"]) {
+        video.addEventListener(eventType, () => {
+            const key = eventType + "Events";
+            video.dataset[key] = String(Number(video.dataset[key] ?? 0) + 1);
+        });
+    }
+
+    window.changePart = async () => {
         video.pause();
-        video.currentTime = 0;
-        video.dispatchEvent(new Event("loadstart"));
-        video.dispatchEvent(new Event("loadedmetadata"));
-        video.play();
+        history.pushState({}, "", "?p=2");
+        await loadClip();
     };
-    setTimeout(() => video.play(), 100);
+    loadClip().catch(error => { video.dataset.mediaError = error.message; });
 </script></body></html>
 `;
 
@@ -82,6 +87,11 @@ test.beforeEach(async () => {
     page = context.pages()[0];
     requests = [];
     await context.route("https://www.bilibili.com/video/**", route => route.fulfill({ contentType: "text/html", body: fixture }));
+    // The local 13-minute VP8 clip keeps segment boundaries and seeks deterministic.
+    await context.route(`https://www.bilibili.com${mediaPath}`, route => route.fulfill({
+        contentType: "video/webm",
+        path: resolve(__dirname, "fixtures/danmaku-playback.webm"),
+    }));
     await context.route("https://api.bilibili.com/**", async route => {
         const url = new URL(route.request().url());
         if (url.pathname.endsWith("/view")) {
@@ -106,10 +116,35 @@ test.afterEach(async () => {
     if (profile) await rm(profile, { recursive: true, force: true });
 });
 
-test("holds autoplay, scans across an empty block, reviews and undoes a skip", async () => {
+async function startPlayback(video: Locator): Promise<void> {
+    await video.evaluate((element: HTMLVideoElement) => {
+        element.muted = true;
+        // An expected pause by the extension can interrupt the pending play promise.
+        void element.play().catch(error => {
+            if (error.name !== "AbortError") element.dataset.mediaError = error.message;
+        });
+    });
+}
+
+async function openPlayer(): Promise<Locator> {
     await page.goto(videoUrl);
+    const video = page.locator("video");
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.duration)).toBe(780);
+    await startPlayback(video);
+    return video;
+}
+
+async function expectPlaybackTime(video: Locator, time: number): Promise<void> {
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement, target) =>
+        element.seeking ? Infinity : Math.abs(element.currentTime - target), time)).toBeLessThan(1);
+}
+
+test("holds autoplay, scans across an empty block, reviews and undoes a skip", async () => {
+    const video = await openPlayer();
     await expect(page.getByRole("heading", { name: "播放前确认跳过区间" })).toBeVisible();
-    await expect.poll(() => page.locator("video").evaluate(video => video.paused)).toBe(true);
+    await expect(video).toHaveAttribute("data-play-events", "1");
+    await expect(video).toHaveAttribute("data-pause-events", "1");
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(true);
     expect(requests.slice().sort()).toEqual(["1234:1", "1234:2", "1234:3"]);
     const panel = page.getByRole("region", { name: "弹幕空降" });
     await panel.getByText("弹幕依据（3 条）").click();
@@ -117,17 +152,17 @@ test("holds autoplay, scans across an empty block, reviews and undoes a skip", a
     await expect(panel.getByText("2:34 → 4:48")).toBeVisible();
     await panel.getByRole("checkbox", { name: "12:10 → 12:40" }).uncheck();
     await panel.getByRole("button", { name: /按所选跳过/ }).click();
-    await expect.poll(() => page.locator("video").evaluate(video => video.paused)).toBe(false);
-    await page.locator("video").evaluate(video => { video.currentTime = 155; });
-    await expect.poll(() => page.locator("video").evaluate(video => video.currentTime)).toBe(288);
-    await page.getByRole("button", { name: "撤销" }).click();
-    await expect.poll(() => page.locator("video").evaluate(video => video.currentTime)).toBe(155);
-    await page.locator("video").evaluate(video => { video.currentTime = 738; });
-    await expect.poll(() => page.locator("video").evaluate(video => video.currentTime)).toBe(738);
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(false);
+    await video.evaluate((element: HTMLVideoElement) => { element.currentTime = 155; });
+    await expectPlaybackTime(video, 288);
+    await page.getByRole("button", { name: "撤销", exact: true }).click();
+    await expectPlaybackTime(video, 155);
+    await video.evaluate((element: HTMLVideoElement) => { element.currentTime = 738; });
+    await expectPlaybackTime(video, 738);
 });
 
 test("saves and manages rules locally, with no carryover to a different part", async () => {
-    await page.goto(videoUrl);
+    const video = await openPlayer();
     const panel = page.getByRole("region", { name: "弹幕空降" });
     await expect(panel.getByText("2:34 → 4:48")).toBeVisible();
     await panel.getByRole("button", { name: "保存为本集规则" }).first().click();
@@ -142,14 +177,20 @@ test("saves and manages rules locally, with no carryover to a different part", a
     await options.getByLabel("关键词").fill("航站楼");
     await options.getByRole("button", { name: "保存修改" }).click();
     await expect(options.getByText("航站楼", { exact: true })).toBeVisible();
-    await page.evaluate(() => (window as Window & { changePart: () => void }).changePart());
+    await page.evaluate(() => (window as typeof window & { changePart: () => Promise<void> }).changePart());
+    await startPlayback(video);
     await expect.poll(() => requests.includes("4321:3")).toBe(true);
-    await expect.poll(() => page.locator("video").evaluate(video => video.paused)).toBe(false);
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(false);
     await expect(panel.getByText("2:34 → 4:48")).not.toBeVisible();
-    await options.getByRole("switch", { name: "启用弹幕空降" }).uncheck();
-    await expect(page.getByRole("button", { name: "弹幕空降" })).not.toBeVisible();
-    await options.getByRole("switch", { name: "启用弹幕空降" }).check();
-    await expect(page.getByRole("button", { name: /弹幕空降/ })).toBeVisible();
+    const review = page.getByRole("button", { name: "弹幕空降", exact: true });
+    const settings = page.getByRole("button", { name: "弹幕空降设置", exact: true });
+    const enabled = options.getByRole("switch", { name: "启用弹幕空降" });
+    await expect(review).toBeVisible();
+    await enabled.uncheck();
+    await expect(review).not.toBeVisible();
+    await expect(settings).toBeVisible();
+    await enabled.check();
+    await expect(review).toBeVisible();
 });
 
 test("uses partial XML evidence when segmented requests fail", async () => {
@@ -158,12 +199,12 @@ test("uses partial XML evidence when segmented requests fail", async () => {
         contentType: "application/xml",
         body: '<i><d p="154,1,25,0,0,0,x,1">448号航班</d><d p="155,1,25,0,0,0,y,2">449国道</d></i>',
     }));
-    await page.goto(videoUrl);
+    const video = await openPlayer();
     const panel = page.getByRole("region", { name: "弹幕空降" });
     await expect(panel.getByText("仅获取到部分弹幕，建议可能有遗漏。")).toBeVisible();
     await expect(panel.getByText("448号航班")).toBeVisible();
     await panel.getByRole("button", { name: "完整播放" }).click();
-    await expect.poll(() => page.locator("video").evaluate(video => video.paused)).toBe(false);
-    await page.locator("video").evaluate(video => { video.currentTime = 155; });
-    await expect.poll(() => page.locator("video").evaluate(video => video.currentTime)).toBe(155);
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(false);
+    await video.evaluate((element: HTMLVideoElement) => { element.currentTime = 155; });
+    await expectPlaybackTime(video, 155);
 });
