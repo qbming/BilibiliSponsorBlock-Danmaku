@@ -8,6 +8,7 @@ const intervalPrefix = "danmakuInterval:";
 const builtInPrefix = "danmakuBuiltIn:";
 const enabledKey = "danmakuEnabled";
 export const autoApproveKey = "danmakuAutoApprove";
+export const singleAdKey = "danmakuSingleAd";
 
 export interface LocalInterval extends Interval {
     id: string;
@@ -24,6 +25,7 @@ export interface RulePack {
 export interface LibraryState extends RulePack {
     enabled: boolean;
     autoApprove: boolean;
+    singleAd: boolean;
 }
 
 function getStorage(): Promise<Record<string, unknown>> {
@@ -118,6 +120,7 @@ export function mergeRuleStorage(base: DefaultRules, stored: Record<string, unkn
     return {
         enabled: stored[enabledKey] !== false,
         autoApprove: stored[autoApproveKey] === true,
+        singleAd: stored[singleAdKey] === true,
         builtIn,
         rules: [...rules.values()],
         intervals: [...intervals.values()],
@@ -167,7 +170,7 @@ export async function readLegacyIntervals(videoId: string, cid: string): Promise
 
 export function isRulesChange(changes: Record<string, chrome.storage.StorageChange>): boolean {
     return isRecognitionChange(changes) || Object.keys(changes).some(key =>
-        key === enabledKey || key === autoApproveKey || key.startsWith(intervalPrefix));
+        key === enabledKey || key === autoApproveKey || key === singleAdKey || key.startsWith(intervalPrefix));
 }
 
 export function isRecognitionChange(changes: Record<string, chrome.storage.StorageChange>): boolean {
@@ -182,6 +185,9 @@ export function setAutoApprove(enabled: boolean): Promise<void> {
     return setStorage({ [autoApproveKey]: enabled });
 }
 
+export function setSingleAd(enabled: boolean): Promise<void> {
+    return setStorage({ [singleAdKey]: enabled });
+}
 export function saveHintRule(keyword: string, format: HintRule["format"], id: string = crypto.randomUUID(),
     position?: HintRule["position"]): Promise<void> {
     const rule = { id, keyword: keyword.trim(), format, ...(position ? { position } : {}) };

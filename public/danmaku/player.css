@@ -48,7 +48,12 @@ summary { width: fit-content; cursor: pointer; color: var(--dan-blue); font-size
 .evidence time { color: var(--dan-muted); }
 .rule-tools { display: flex; flex-wrap: wrap; gap: 4px; }
 .rule-tools .button { min-height: 28px; font-size: 12px; padding: 4px 7px; }
-.toast { justify-self: end; max-width: 100%; margin-block: 0 8px; padding: 5px 8px; background: rgba(24, 25, 28, .92); color: #fff; border-radius: 8px; font-size: 12px; }
+.toast { justify-self: end; display: flex; align-items: center; max-width: 100%; margin-block: 0 8px; padding: 5px 8px; background: rgba(24, 25, 28, .92); color: #fff; border-radius: 8px; font-size: 12px; }
+.toast[hidden] { display: none; }
+.toast .danmaku-air-toast-copy { min-width: 0; }
+.toast .danmaku-air-toast-evidence { margin: 3px 0 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+.toast .danmaku-air-toast-evidence li { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.toast .button { flex: none; }
 .toast .button { min-height: 25px; padding: 2px 7px; margin-left: 6px; font-size: inherit; color: #82dfff; }
 .toast .button:hover { background: rgba(255, 255, 255, .12); }
 .track-legend { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--dan-muted); font-size: 11px; }

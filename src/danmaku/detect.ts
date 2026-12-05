@@ -26,6 +26,8 @@ export interface Suggestion extends Interval {
     kind: "explicit" | "inferred";
     evidence: Danmaku[];
     count: number;
+    weight: number;
+    pairedBoundary: boolean;
 }
 
 interface Hint extends Interval {
@@ -36,34 +38,42 @@ interface Hint extends Interval {
     navigationOnly?: boolean;
 }
 
-interface Proposal {
-    suggestion: Suggestion;
-    weight: number;
-    pairedBoundary: boolean;
-}
-
 const landingTolerance = 3;
+const nearbyLanding = 12;
+const nearbyBuckets = Math.ceil(nearbyLanding / landingTolerance);
 
 export function sameLanding(left: Interval, right: Interval): boolean {
     return Math.abs(left.end - right.end) <= landingTolerance;
 }
 
-function pickStart(proposals: Proposal[]): Suggestion[] {
-    // Competing start clusters are alternatives for a common destination.
-    // Support from several different comments outranks any single learned cue.
-    proposals.sort((a, b) =>
-        Number(b.suggestion.kind === "explicit") - Number(a.suggestion.kind === "explicit") ||
-        Number(b.pairedBoundary) - Number(a.pairedBoundary) ||
-        b.suggestion.count - a.suggestion.count ||
-        b.weight - a.weight ||
-        b.suggestion.start - a.suggestion.start ||
-        a.suggestion.end - b.suggestion.end);
+export function closelyOverlaps(left: Interval, right: Interval): boolean {
+    const overlap = Math.min(left.end, right.end) - Math.max(left.start, right.start);
+    return Math.abs(left.end - right.end) <= nearbyLanding &&
+        overlap >= 0.7 * Math.max(left.end - left.start, right.end - right.start);
+}
+
+const kindRank = { saved: 3, explicit: 2, inferred: 1, draft: 0 };
+type RankedRange = Interval & Partial<Pick<Suggestion, "count" | "weight" | "pairedBoundary">> & { kind: keyof typeof kindRank };
+
+export function compareConfidence(left: RankedRange, right: RankedRange): number {
+    return kindRank[right.kind] - kindRank[left.kind] ||
+        Number(right.pairedBoundary === true) - Number(left.pairedBoundary === true) ||
+        (right.count ?? 0) - (left.count ?? 0) ||
+        (right.weight ?? 0) - (left.weight ?? 0) ||
+        right.start - left.start ||
+        left.end - right.end;
+}
+
+function pickStart(proposals: Suggestion[]): Suggestion[] {
+    proposals.sort(compareConfidence);
     const chosen = new Map<number, Suggestion>();
-    for (const { suggestion } of proposals) {
+    for (const suggestion of proposals) {
         const bucket = Math.floor(suggestion.end / landingTolerance);
-        if ([bucket - 1, bucket, bucket + 1].some(index => {
+        const alternatives = Array.from({ length: 2 * nearbyBuckets + 1 }, (_, index) => bucket - nearbyBuckets + index);
+        if (alternatives.some(index => {
             const existing = chosen.get(index);
-            return existing && sameLanding(existing, suggestion);
+            return existing && (sameLanding(existing, suggestion) ||
+                (existing.kind === "inferred" || suggestion.kind === "inferred") && closelyOverlaps(existing, suggestion));
         })) continue;
         chosen.set(bucket, suggestion);
     }
@@ -356,7 +366,7 @@ export function detectSuggestions(items: Danmaku[], duration: number, rules: Hin
     // Sort by target first; a bounded cluster prevents a chain of unrelated times
     // from becoming one suggestion. Bucket by posting time to keep searches local.
     const groups = new Map<string, Hint[][]>();
-    const proposals: Proposal[] = [];
+    const proposals: Suggestion[] = [];
     hints.sort((a, b) => b.weight - a.weight || a.end - b.end || a.start - b.start);
     const groupList: Hint[][] = [];
     for (const hint of hints) {
@@ -402,11 +412,9 @@ export function detectSuggestions(items: Danmaku[], duration: number, rules: Hin
         const start = exact?.start ?? Math.floor(nearbyStart);
         if (!validInterval(start, end, duration, 5)) continue;
         proposals.push({
-            suggestion: {
-                start, end, kind: exact ? "explicit" : "inferred",
-                evidence: unique.slice(0, 8).map(entry => entry.item).sort((a, b) => a.time - b.time),
-                count: unique.length,
-            },
+            start, end, kind: exact ? "explicit" : "inferred",
+            evidence: unique.slice(0, 8).map(entry => entry.item).sort((a, b) => a.time - b.time),
+            count: unique.length,
             weight: unique.reduce((total, hint) => total + hint.weight, 0),
             pairedBoundary: unique.filter(hint => hint.pairedBoundary).length >= 2,
         });

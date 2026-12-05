@@ -175,12 +175,15 @@ function startFixture(useXml = false, initialStorage: Record<string, unknown> = 
     const nativeUrl = (cid: number, index: number) =>
         `https://api.bilibili.com/x/v2/dm/wbi/web/seg.so?type=1&oid=${cid}&segment_index=${index}`;
     const openedNativeLists: number[] = [];
+    const closedNativeLists: number[] = [];
     const nativeTail = new Map<number, () => void>();
     if (nativeLists) {
+        let openCid: number | undefined;
         win.player.auxiliary = {
-            isTabListOpen: () => openedNativeLists.includes(playerPart.cid),
+            isTabListOpen: () => openCid === playerPart.cid,
             openTabList() {
                 const { cid } = playerPart;
+                openCid = cid;
                 openedNativeLists.push(cid);
                 const entries = nativeLists[cid] ?? [];
                 const send = (index: number, start: number, end: number, pull = "") => {
@@ -191,6 +194,11 @@ function startFixture(useXml = false, initialStorage: Record<string, unknown> = 
                 void send(2, 360000, 720000);
                 void send(3, 720000, 1080000);
                 nativeTail.set(cid, () => void send(1, 120000, 360000, "&pull_mode=1&ps=120000&pe=360000"));
+            },
+            closeTabList() {
+                if (openCid !== undefined) closedNativeLists.push(openCid);
+                openCid = undefined;
+                sidebar.querySelector(".danmaku-info-row")?.remove();
             },
         };
     }
@@ -234,7 +242,7 @@ function startFixture(useXml = false, initialStorage: Record<string, unknown> = 
         return { area, input, results: () => [...area.querySelectorAll("li")].map(row => row.textContent) };
     }
     return { win, video, requested, saved, shadow, choose, chrome, marks, otherParts, search, recoveredSegments,
-        openedNativeLists, nativeTail,
+        openedNativeLists, closedNativeLists, nativeTail,
         settingsOpened: () => openedSettings,
         nativeFetch(cid: number, index: number, entries: [number, string][]) {
             nativeEntries = entries;
@@ -327,8 +335,10 @@ describe("Packaged extension and playback flow", () => {
             expect(env.shadow()?.querySelector(".danmaku-search")).toBeFalsy();
             env.nativeTail.get(111)();
             await waitFor(() => env.shadow()?.textContent.includes("2:05 → 3:31"));
+            expect(env.closedNativeLists).toEqual([111]);
             expect(env.shadow()?.textContent).toContain("已读取 3/3 个分段");
             expect(env.search("列表外").results()).toEqual(["11:29第一集列表外的原文创建规则"]);
+            expect(env.search("片场见").results()).toEqual(["9:10片场见创建规则"]);
             env.choose("完整播放");
 
             env.win.history.pushState({}, "", "?p=2");
@@ -341,7 +351,22 @@ describe("Packaged extension and playback flow", () => {
             env.nativeTail.get(222)();
             await waitFor(() => env.shadow()?.textContent.includes("2:42 → 3:57"));
             expect(env.openedNativeLists).toEqual([111, 222]);
+            expect(env.closedNativeLists).toEqual([111, 222]);
             expect(env.search("列表外").results()).toEqual(["11:23第二集列表外的原文创建规则"]);
+        } finally {
+            env.win.close();
+        }
+    });
+
+    test("leaves a danmaku list that the viewer opened visible when the scan ends", async () => {
+        const env = startFixture(false, {}, false, undefined, [], { 111: [] });
+        try {
+            env.win.player.auxiliary.openTabList();
+            env.nativeTail.get(111)();
+            await waitFor(() => Boolean(env.shadow()?.textContent.includes("2:34 → 4:48")));
+            expect(env.openedNativeLists).toEqual([111]);
+            expect(env.closedNativeLists).toEqual([]);
+            expect(env.win.player.auxiliary.isTabListOpen()).toBe(true);
         } finally {
             env.win.close();
         }
@@ -426,6 +451,36 @@ describe("Packaged extension and playback flow", () => {
             expect(env.win.document.querySelectorAll(".danmaku-air-trigger")).toHaveLength(1);
             env.chrome.storage.local.set({ danmakuEnabled: true });
             await waitFor(() => env.requested.filter(url => url === "222:3").length === 2, "re-enabled player");
+        } finally {
+            env.win.close();
+        }
+    });
+
+    test("keeps settings accessible when playback has opened an empty new part's review", async () => {
+        const env = startFixture(false, {}, false, undefined, [], { 111: [], 222: [] });
+        try {
+            await waitFor(() => env.nativeTail.has(111));
+            env.nativeTail.get(111)();
+            await waitFor(() => Boolean(env.shadow()?.textContent.includes("2:34 → 4:48")));
+            env.choose("完整播放");
+            env.video.pause();
+
+            env.setPlayerPart(2, 222);
+            env.win.history.pushState({}, "", "?p=2");
+            env.win.dispatchEvent(new env.win.Event("popstate"));
+            env.video.dispatchEvent(new env.win.Event("loadedmetadata"));
+            await env.video.play();
+            await waitFor(() => env.nativeTail.has(222));
+            const trigger = env.win.document.querySelector(".danmaku-air-trigger");
+            expect(trigger.getAttribute("aria-expanded")).toBe("true");
+            expect(env.video.paused).toBe(true);
+
+            env.nativeTail.get(222)();
+            await waitFor(() => trigger.dataset.loading === "false" && !env.video.paused);
+            expect(trigger.getAttribute("aria-expanded")).toBe("true");
+            expect(env.shadow()?.textContent).not.toContain("2:34 → 4:48");
+            env.choose("设置");
+            expect(env.shadow()?.querySelector(".player-settings")?.hasAttribute("hidden")).toBe(false);
         } finally {
             env.win.close();
         }
@@ -759,6 +814,9 @@ describe("Packaged extension and playback flow", () => {
             expect(env.video.paused).toBe(false);
             const notice = doc.querySelector("body > .danmaku-air-title-toast");
             expect(notice?.querySelector("[role=status]")?.textContent).toBe("已自动同意跳过 2 个区间");
+            const evidence = notice?.querySelector(".danmaku-air-toast-evidence")?.textContent;
+            expect(evidence).toContain("449国道施工完毕通车");
+            expect(evidence).toContain("广告 12:10–12:40");
             env.video.pause();
             await env.video.play();
             expect(doc.querySelector("body > .danmaku-air-title-toast")).toBe(notice);
@@ -770,6 +828,9 @@ describe("Packaged extension and playback flow", () => {
             expect(env.video.currentTime).toBe(288);
             expect(doc.querySelector("body > .danmaku-air-title-toast [role=status]")?.textContent)
                 .toBe("已自动跳过 2:35 → 4:48");
+            const skipEvidence = doc.querySelector(".danmaku-air-title-toast .danmaku-air-toast-evidence")?.textContent;
+            expect(skipEvidence).toContain("449国道施工完毕通车");
+            expect(skipEvidence).not.toContain("广告 12:10–12:40");
             expect(doc.querySelector(".video-title").innerHTML).toBe("测试视频");
             expect(doc.querySelector("#bili-header").innerHTML).toBe('<nav class="bili-header__bar">B 站导航</nav>');
             expect(env.shadow()).toBeUndefined();
@@ -783,6 +844,35 @@ describe("Packaged extension and playback flow", () => {
             expect(env.video.currentTime).toBe(738);
             expect(env.marks("approved")).toHaveLength(0);
             expect(env.marks("skipped")).toHaveLength(0);
+        } finally {
+            env.win.close();
+        }
+    });
+
+    test("defaults to multiple ads and uses one selection in both review and automatic mode when switched on", async () => {
+        const env = startFixture();
+        try {
+            await waitFor(() => env.marks("candidate").length === 2);
+            env.choose("设置");
+            const single = env.shadow().querySelector<HTMLInputElement>("#single-ad");
+            await waitFor(() => !single.disabled);
+            expect(single.checked).toBe(false);
+            single.click();
+            await waitFor(() => env.saved.danmakuSingleAd === true);
+            env.choose("跳过建议");
+            const boxes = () => [...(env.shadow()?.querySelectorAll<HTMLInputElement>(".card-head input") ?? [])];
+            await waitFor(() => boxes().length === 2 && !boxes()[0].checked && boxes()[1].checked);
+            boxes()[0].click();
+            expect(boxes().map(box => box.checked)).toEqual([true, false]);
+            env.chrome.storage.local.set({ danmakuAutoApprove: true });
+            await waitFor(() => env.marks("approved").length === 1);
+            await env.video.play();
+            const notice = env.win.document.querySelector(".danmaku-air-title-toast");
+            expect(notice?.textContent).toContain("已自动同意跳过 1 个区间");
+            expect(notice?.textContent).toContain("广告 12:10–12:40");
+            expect(notice?.textContent).not.toContain("449国道");
+            env.advancePlayback(155);
+            expect(env.video.currentTime).toBe(155);
         } finally {
             env.win.close();
         }

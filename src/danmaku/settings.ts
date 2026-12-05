@@ -1,8 +1,9 @@
-import { isRulesChange, LibraryState, readRules, setAutoApprove, setEnabled } from "./storage";
+import { isRulesChange, LibraryState, readRules, setAutoApprove, setEnabled, setSingleAd } from "./storage";
 
 export function connectSettings(root: ParentNode, onChange: (state: LibraryState) => void) {
     const enabled = root.querySelector<HTMLInputElement>("#enabled");
     const automatic = root.querySelector<HTMLInputElement>("#auto-approve");
+    const singleAd = root.querySelector<HTMLInputElement>("#single-ad");
     const status = root.querySelector<HTMLElement>("#status");
     let sequence = 0;
     const lifecycle = new AbortController();
@@ -23,6 +24,8 @@ export function connectSettings(root: ParentNode, onChange: (state: LibraryState
             enabled.disabled = false;
             automatic.checked = state.autoApprove;
             automatic.disabled = !state.enabled;
+            singleAd.checked = state.singleAd;
+            singleAd.disabled = !state.enabled;
             onChange(state);
         } catch {
             if (requested === sequence) report("无法读取本地规则，请重新打开页面。", true);
@@ -46,6 +49,7 @@ export function connectSettings(root: ParentNode, onChange: (state: LibraryState
     };
     bindSwitch(enabled, setEnabled, ["已开启弹幕空降。", "已暂停弹幕空降。"]);
     bindSwitch(automatic, setAutoApprove, ["已开启自动同意。", "已恢复播放前确认。"]);
+    bindSwitch(singleAd, setSingleAd, ["已开启只选一段广告。", "已恢复多段选择。"]);
     const onStorage = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
         if (area === "local" && isRulesChange(changes)) void refresh();
     };

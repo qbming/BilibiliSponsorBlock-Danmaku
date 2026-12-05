@@ -87,7 +87,7 @@ button.danmaku-air-trigger[data-loading="true"]::after { background: #adb7bf; }
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    max-width: calc(100vw - 20px);
+    max-width: min(420px, calc(100vw - 20px));
     box-sizing: border-box;
     padding: 3px 7px;
     border: 1px solid rgba(255, 255, 255, .2);
@@ -95,10 +95,25 @@ button.danmaku-air-trigger[data-loading="true"]::after { background: #adb7bf; }
     background: rgba(24, 25, 28, .76);
     color: #fff;
     pointer-events: none;
-    white-space: nowrap;
     font: 12px/1.35 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
 }
+.danmaku-air-title-toast > .danmaku-air-toast-copy { min-width: 0; }
+.danmaku-air-title-toast .danmaku-air-toast-evidence {
+    margin: 3px 0 0;
+    padding: 0;
+    list-style: none;
+    color: #e2e8ec;
+    overflow-wrap: anywhere;
+}
+.danmaku-air-title-toast .danmaku-air-toast-evidence li {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+}
 .danmaku-air-title-toast > button {
+    flex: none;
+    white-space: nowrap;
     padding: 2px 5px;
     border: 0;
     border-radius: 4px;

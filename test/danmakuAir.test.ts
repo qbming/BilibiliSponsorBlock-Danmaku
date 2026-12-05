@@ -17,7 +17,7 @@ describe("Packaged default rules", () => {
         };
         const base = parseDefaultRules(exported);
         expect(mergeRuleStorage(base, {})).toEqual({
-            enabled: true, autoApprove: false, builtIn: packagedRules.builtIn, rules: exported.rules, intervals: exported.intervals,
+            enabled: true, autoApprove: false, singleAd: false, builtIn: packagedRules.builtIn, rules: exported.rules, intervals: exported.intervals,
         });
         const customized = mergeRuleStorage(base, {
             "danmakuHint:a": { ...exported.rules[0], keyword: "列车" },
@@ -153,9 +153,22 @@ describe("B站弹幕空降", () => {
         expect(detectSuggestions([early], 360, [...rules]))
             .toEqual([expect.objectContaining({ start: 100, end: 201 })]);
         expect(detectSuggestions([early, ...corroborated], 360, [...rules]))
-            .toEqual([{ start: 135, end: 201, kind: "inferred", evidence: corroborated, count: 2 }]);
+            .toEqual([expect.objectContaining({ start: 135, end: 201, kind: "inferred", evidence: corroborated, count: 2 })]);
         expect(detectSuggestions([early, ...corroborated, { time: 153, text: "广告 2:32–3:21" }], 360, [...rules]))
             .toEqual([expect.objectContaining({ start: 152, end: 201, kind: "explicit" })]);
+    });
+
+    test("resolves overlapping ad estimates even when their destinations differ by eight seconds", () => {
+        const comments = [
+            { time: 254, text: "跳过广告到6:58" },
+            ...["6:50", "6分50秒", "650号航班起飞", "650国道施工完毕", "我是第650号工程师", "G650次列车到站", "航班650起飞"]
+                .map(text => ({ time: 271, text })),
+            { time: 480, text: "广告 8:00–8:35" },
+        ];
+        expect(detectSuggestions(comments, 780)).toEqual([
+            expect.objectContaining({ start: 271, end: 410, count: 7 }),
+            expect.objectContaining({ start: 480, end: 515 }),
+        ]);
     });
 
     test("uses local keyword rules, with distinct numeric format choices", () => {

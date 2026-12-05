@@ -3,15 +3,17 @@ import { validCid } from "./api";
 import { NativeLoad, nativeSegmentMessage, observeNativeSegments } from "./nativeSegments";
 
 type Media = { bvid?: unknown; aid?: unknown; cid?: unknown; p?: unknown };
-const page = window as Window & {
-    player?: {
-        getManifest?: () => Media;
-        auxiliary?: {
-            isTabListOpen?: () => boolean;
-            isUserSwitchingDisabled?: () => boolean;
-            openTabList?: () => void;
-        };
+type NativePlayer = {
+    getManifest?: () => Media;
+    auxiliary?: {
+        isTabListOpen?: () => boolean;
+        isUserSwitchingDisabled?: () => boolean;
+        openTabList?: () => void;
+        closeTabList?: () => void;
     };
+};
+const page = window as Window & {
+    player?: NativePlayer;
     __INITIAL_STATE__?: { epInfo?: Media };
 };
 
@@ -25,33 +27,75 @@ function enableNativeSegments(): void {
 }
 enableNativeSegments();
 
-function loadNativeList(cid: string): NativeLoad["state"] {
+let openedList: { owner: string; player: NativePlayer; panel: NativePlayer["auxiliary"]; listeners: AbortController } | undefined;
+
+function releaseNativeList(owner: string, restore: boolean): void {
+    const opened = openedList;
+    if (!opened || opened.owner !== owner) return;
+    openedList = undefined;
+    opened.listeners.abort();
+    try {
+        if (restore && opened.player === page.player && opened.panel === page.player.auxiliary &&
+            opened.panel.isTabListOpen()) opened.panel.closeTabList();
+    } catch {
+        // The original player may already have been disposed.
+    }
+}
+
+function loadNativeList(cid: string, owner: string): NativeLoad["state"] {
     if (!nativeSegments) return "unavailable";
     const player = page.player;
     if (!player) return "waiting";
     const panel = player.auxiliary;
-    if (typeof panel?.openTabList !== "function") return "unavailable";
+    if (typeof panel?.openTabList !== "function" || typeof panel.isTabListOpen !== "function") return "unavailable";
     if (String(player.getManifest?.()?.cid) !== cid) return "waiting";
-    if (!document.getElementById("danmukuBox")) return document.readyState === "complete" ? "unavailable" : "waiting";
+    const container = document.getElementById("danmukuBox");
+    if (!container) return document.readyState === "complete" ? "unavailable" : "waiting";
     if (panel.isUserSwitchingDisabled?.()) return "unavailable";
-    if (!panel.isTabListOpen?.()) panel.openTabList();
+    if (openedList?.player === player && openedList.panel === panel && panel.isTabListOpen()) {
+        openedList.owner = owner;
+        return "requested";
+    }
+    if (openedList) releaseNativeList(openedList.owner, false);
+    if (panel.isTabListOpen()) return "requested";
+    if (typeof panel.closeTabList !== "function") return "unavailable";
+
+    panel.openTabList();
+    const listeners = new AbortController();
+    const opened = { owner, player, panel, listeners };
+    openedList = opened;
+    const leaveOpen = (event: Event) => {
+        if (event.target instanceof Element && !event.target.closest("[data-danmaku-air]")) {
+            releaseNativeList(opened.owner, false);
+        }
+    };
+    const options = { capture: true, signal: listeners.signal };
+    container.addEventListener("pointerdown", leaveOpen, options);
+    container.addEventListener("keydown", event => {
+        if (event.key === "Enter" || event.key === " ") leaveOpen(event);
+    }, options);
     return "requested";
 }
 
 window.addEventListener("message", (event: MessageEvent<InjectedScriptMessageSend>) => {
     const request = event.data;
     if (event.source !== window || request?.source !== sourceId) return;
+    if (request.type === "releaseNativeDanmaku" && typeof request.payload === "string") {
+        releaseNativeList(request.payload, true);
+        return;
+    }
+    const payload = request.payload as { cid?: unknown; owner?: unknown };
     if (request.type === "loadNativeDanmaku" && request.responseType === "returnNativeDanmaku" &&
-        validCid(request.payload)) {
+        validCid(payload?.cid) && typeof payload.owner === "string") {
         let state: NativeLoad["state"] = "unavailable";
         try {
             enableNativeSegments();
-            state = loadNativeList(request.payload);
+            state = loadNativeList(payload.cid, payload.owner);
         } catch {
             // The player's list can still be initializing.
             state = "waiting";
         }
-        const segments = nativeSegments && state !== "waiting" ? nativeSegments(request.payload) : [];
+        const segments = nativeSegments && state !== "waiting" ? nativeSegments(payload.cid) : [];
         const data: NativeLoad = { state, segments };
         window.postMessage({ source: sourceId, type: request.responseType, id: request.id, data }, location.origin);
         return;

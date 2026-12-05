@@ -12,6 +12,8 @@ export interface ReviewRow extends Interval {
     kind: "explicit" | "inferred" | "saved" | "draft";
     evidence?: Danmaku[];
     count?: number;
+    weight?: number;
+    pairedBoundary?: boolean;
     id?: string;
 }
 
@@ -26,6 +28,8 @@ export interface PlayerView {
     currentTime: number;
     active: boolean;
     rows: ReviewRow[];
+    singleAd: boolean;
+    preferred?: ReviewRow;
     searchStatus: string;
 }
 
@@ -285,13 +289,13 @@ export class PlayerUi {
             notice.textContent = text;
             notice.classList.toggle("error", error);
         };
-        const buildRow = (range: ReviewRow, before: HTMLElement | null = null) => {
+        const buildRow = (range: ReviewRow, before: HTMLElement | null = null, checked = true) => {
             const row = element(doc, "article", "card");
             const line = element(doc, "div", "card-head");
             const checkboxLabel = element(doc, "label");
             const checkbox = element(doc, "input");
             checkbox.type = "checkbox";
-            checkbox.checked = true;
+            checkbox.checked = checked;
             const timestamp = element(doc, "span", "time");
             checkboxLabel.append(checkbox, timestamp);
             const tag = element(doc, "span", range.kind === "inferred" ? "tag pink" : "tag", rowLabels[range.kind]);
@@ -346,7 +350,7 @@ export class PlayerUi {
             body.insertBefore(row, before);
             return { checkbox, inputs };
         };
-        const rows = view.rows.map(range => buildRow({ ...range }));
+        const rows = view.rows.map(range => buildRow({ ...range }, null, !view.singleAd || view.preferred === range));
 
         const tools = element(doc, "div", "rule-tools");
         if (view.duration > 0) {
@@ -371,6 +375,7 @@ export class PlayerUi {
                         const id = await actions.store(range);
                         const row = buildRow({ ...range, id, kind: "saved" }, tools);
                         rows.push(row);
+                        selectOnly(row);
                         bindRow(row);
                         updateTotal();
                         cancel.click();
@@ -402,6 +407,10 @@ export class PlayerUi {
         full.onclick = actions.resume;
         footer.append(full);
         const apply = button(doc, "按所选跳过", "primary");
+        const selectOnly = (selected: ReturnType<typeof buildRow>) => {
+            if (!view.singleAd || !selected.checkbox.checked) return;
+            for (const row of rows) row.checkbox.checked = row === selected;
+        };
         const updateTotal = () => {
             const checked = rows.filter(row => row.checkbox.checked);
             apply.hidden = !rows.length;
@@ -412,7 +421,10 @@ export class PlayerUi {
             apply.textContent = elapsed >= 1 ? `按所选跳过（${timeLabel(elapsed)}）` : "按所选跳过";
         };
         const bindRow = (row: ReturnType<typeof buildRow>) => {
-            row.checkbox.addEventListener("change", updateTotal);
+            row.checkbox.addEventListener("change", () => {
+                selectOnly(row);
+                updateTotal();
+            });
             row.inputs.onChange(updateTotal);
         };
         rows.forEach(bindRow);
@@ -490,33 +502,53 @@ export class PlayerUi {
         return { area, query, status, refresh, observe };
     }
 
-    showSkip(from: number, to: number, undo: () => void, automatic = false): void {
+    showSkip(from: number, to: number, undo: () => void, automatic = false, sources: ReviewRow[] = []): void {
         const message = `${automatic ? "已自动跳过" : "已跳过"} ${timeLabel(from)} → ${timeLabel(to)}`;
-        this.showPlaybackToast(message, "撤销", undo, automatic);
+        this.showPlaybackToast(message, "撤销", undo, automatic, this.toastEvidence(sources));
     }
 
-    showAutomaticApproval(count: number, cancel: () => void): void {
-        this.showPlaybackToast(`已自动同意跳过 ${count} 个区间`, "取消本次跳过", cancel, true);
+    showAutomaticApproval(count: number, sources: ReviewRow[], cancel: () => void): void {
+        this.showPlaybackToast(`已自动同意跳过 ${count} 个区间`, "取消本次跳过", cancel, true, this.toastEvidence(sources));
+    }
+
+    private toastEvidence(sources: ReviewRow[]): HTMLElement | undefined {
+        const comments = sources.map(row => row.evidence).filter(items => items?.length);
+        const samples = [...comments.map(items => items[0]), ...comments.flatMap(items => items.slice(1))].slice(0, 3);
+        if (!samples.length) return undefined;
+        const details = element(this.doc, "ul", "danmaku-air-toast-evidence");
+        details.setAttribute("aria-label", "弹幕依据");
+        for (const item of samples) {
+            details.append(element(this.doc, "li", "", `${timeLabel(item.time)} ${item.text}`));
+        }
+        const remaining = sources.reduce((sum, row) => sum + (row.count ?? row.evidence?.length ?? 0), 0) - samples.length;
+        if (remaining > 0) details.append(element(this.doc, "li", "", `另有 ${remaining} 条弹幕依据`));
+        return details;
     }
 
     showRuleJump(time: number, undo: () => void): void {
         this.showPlaybackToast(`已保存规则并跳到 ${timeLabel(time)}`, "撤销", undo, false);
     }
 
-    private showPlaybackToast(message: string, label: string, onAction: () => void, nearTitle: boolean): void {
+    private showPlaybackToast(message: string, label: string, onAction: () => void, nearTitle: boolean, details?: HTMLElement): void {
         this.clearToast();
+        const summary = element(this.doc, "span", "", message);
+        summary.setAttribute("role", "status");
+        const copy = element(this.doc, "div", "danmaku-air-toast-copy");
+        copy.append(summary);
+        if (details) copy.append(details);
         const action = button(this.doc, label, "ghost");
         action.onclick = event => {
             event.stopPropagation();
             this.clearToast();
             onAction();
         };
-        if (nearTitle) this.cleanupTitleToast = mountTitleToast(this.doc, message, action);
+        if (nearTitle) this.cleanupTitleToast = mountTitleToast(this.doc, copy, action);
         if (!this.cleanupTitleToast) {
-            this.toast.replaceChildren(this.doc.createTextNode(message), action);
+            summary.removeAttribute("role");
+            this.toast.replaceChildren(copy, action);
             this.toast.hidden = false;
             this.placeUi();
         }
-        this.toastTimer = setTimeout(() => this.clearToast(), 6500);
+        this.toastTimer = setTimeout(() => this.clearToast(), details ? 9000 : 6500);
     }
 }

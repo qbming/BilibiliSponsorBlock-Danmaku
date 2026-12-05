@@ -1,13 +1,13 @@
 import { getPlayerSurfaces, observePlayerSurfaces } from "../player/PlayerSurface";
 import { getPropertyFromWindow, sourceId } from "../utils/injectedScriptMessageUtils";
 import { mergeDanmaku, sendExtensionRequest, scanDanmaku, SEGMENT_SECONDS, validCid, validVideoId, VideoInfo } from "./api";
-import { Danmaku, detectSuggestions, Interval, mergeIntervals, normalize, sameLanding, validInterval } from "./detect";
+import { closelyOverlaps, compareConfidence, Danmaku, detectSuggestions, Interval, mergeIntervals, normalize, sameLanding, validInterval } from "./detect";
 import { pickNativeDanmaku, readDanmakuRows } from "./nativeDanmaku";
 import { maxNativeItems, nativeFullSegment, NativeLoad, nativeSegmentMessage, NativeSegment } from "./nativeSegments";
 import { PlayerDecorations, TrackMark } from "./playerDecorations";
 import { PlayerTab, PlayerUi, ReviewRow } from "./playerUi";
 import { RuleDraft, ruleEditor } from "./ruleEditor";
-import { autoApproveKey, isRecognitionChange, isRulesChange, LibraryState, readLegacyIntervals, readRules, saveDanmakuExample, saveInterval } from "./storage";
+import { autoApproveKey, isRecognitionChange, isRulesChange, LibraryState, readLegacyIntervals, readRules, saveDanmakuExample, saveInterval, singleAdKey } from "./storage";
 
 interface Route {
     key: string;
@@ -77,6 +77,7 @@ class PlaybackSession {
     private info?: VideoInfo;
     private pending = true;
     private items: Danmaku[] = [];
+    private loadedNativeRows: Danmaku[] = [];
     private indexedItems?: Danmaku[];
     private rows: ReviewRow[] = [];
     private legacy: Interval[] = [];
@@ -171,22 +172,31 @@ class PlaybackSession {
 
     private async loadNativeDanmaku(cid: string): Promise<void> {
         const deadline = Date.now() + NATIVE_LOAD_MS;
+        const owner = crypto.randomUUID();
         let requested = false;
         const current = () => !this.abort.signal.aborted && this.route.key === getRoute()?.key;
-        while (current() && Date.now() < deadline) {
-            if (!requested) {
-                const reply = await getPropertyFromWindow<NativeLoad>({
-                    sendType: "loadNativeDanmaku", responseType: "returnNativeDanmaku",
-                }, cid, 300);
-                if (!current()) return;
-                if (Array.isArray(reply?.segments)) {
-                    reply.segments.slice(0, this.totalSegments).forEach(batch => this.receiveNative(batch));
+        const release = () => window.postMessage({ source: sourceId, type: "releaseNativeDanmaku", payload: owner }, location.origin);
+        this.abort.signal.addEventListener("abort", release, { once: true });
+        try {
+            while (current() && Date.now() < deadline) {
+                if (!requested) {
+                    const reply = await getPropertyFromWindow<NativeLoad>({
+                        sendType: "loadNativeDanmaku", responseType: "returnNativeDanmaku",
+                    }, { cid, owner }, 300);
+                    if (!current()) return;
+                    if (Array.isArray(reply?.segments)) {
+                        reply.segments.slice(0, this.totalSegments).forEach(batch => this.receiveNative(batch));
+                    }
+                    if (reply?.state === "unavailable") return;
+                    requested = reply?.state === "requested";
                 }
-                if (reply?.state === "unavailable") return;
-                requested = reply?.state === "requested";
+                if ([...this.native.values()].filter(batch => batch.parts === nativeFullSegment).length >= this.totalSegments) return;
+                await new Promise<void>(resolve => setTimeout(resolve, 160));
             }
-            if ([...this.native.values()].filter(batch => batch.parts === nativeFullSegment).length >= this.totalSegments) return;
-            await new Promise<void>(resolve => setTimeout(resolve, 160));
+        } finally {
+            this.abort.signal.removeEventListener("abort", release);
+            if (requested && current()) this.loadedNativeRows = this.currentNativeRows();
+            release();
         }
     }
 
@@ -308,23 +318,28 @@ class PlaybackSession {
     private tryAutomatic(): boolean {
         if (!this.rules?.autoApprove || !this.video || !playerDomIsReady(this.video) || this.pending || !this.mediaReady || this.verifying ||
             this.manualDecision || this.automaticDecision || this.ui?.isEditing) return false;
-        const ranges = this.automaticRanges();
+        const ranges = this.automaticRows();
         if (!ranges.length) return false;
         this.automaticDecision = true;
         this.approve(ranges, false);
         return true;
     }
 
-    private automaticRanges(): Interval[] {
+    private automaticRows(): ReviewRow[] {
+        if (this.rules?.singleAd && this.undoneAutomatic.length) return [];
         const duration = this.duration();
-        return this.rows.filter(row => row.kind !== "draft" && validInterval(row.start, row.end, duration) &&
+        const candidates = this.rows.filter(row => row.kind !== "draft" && validInterval(row.start, row.end, duration));
+        const selected = this.rules?.singleAd ? candidates.sort(compareConfidence).slice(0, 1) : candidates;
+        return selected.filter(row =>
             !this.undoneAutomatic.some(undone => row.start < undone.end && undone.start < row.end));
     }
 
     private updateAutomaticApproval(): void {
         const now = this.video?.currentTime ?? 0;
         const revised: Interval[] = [];
-        for (const range of mergeIntervals(this.automaticRanges())) {
+        const candidates = this.rules?.singleAd && this.skipped.size
+            ? this.approved.filter(range => this.skipped.has(range)) : this.automaticRows();
+        for (const range of mergeIntervals(candidates)) {
             const existing = this.approved.find(item => item.start === range.start && item.end === range.end);
             if (existing || range.start >= now) revised.push(existing ?? range);
         }
@@ -362,7 +377,12 @@ class PlaybackSession {
         if (!this.automaticDecision || this.automaticNoticeShown || !this.approved.length ||
             !this.ui || !this.video || this.video.paused || this.verifying || !this.mediaReady) return;
         this.automaticNoticeShown = true;
-        this.ui.showAutomaticApproval(this.approved.length, () => this.cancelSkips());
+        this.ui.showAutomaticApproval(this.approved.length, this.automaticEvidence(this.approved), () => this.cancelSkips());
+    }
+
+    private automaticEvidence(ranges: Interval[]): ReviewRow[] {
+        return this.automaticRows().filter(row =>
+            row.evidence?.length && ranges.some(range => range.start <= row.start && range.end >= row.end));
     }
 
     private cancelSkips(): void {
@@ -433,7 +453,8 @@ class PlaybackSession {
         const drafts: ReviewRow[] = this.legacy.filter(range => validInterval(range.start, range.end, duration))
             .map(range => ({ ...range, kind: "draft" }));
         const matches = detectSuggestions(this.itemsWithNativeRows(), duration, this.rules.rules, this.rules.builtIn).filter(match => {
-            const manual = saved.find(rule => sameLanding(rule, match) && rule.start < match.end && match.start < rule.end);
+            const manual = saved.find(rule => rule.start < match.end && match.start < rule.end &&
+                (sameLanding(rule, match) || closelyOverlaps(rule, match)));
             if (!manual) return true;
             if (Math.abs(manual.start - match.start) <= 1) {
                 manual.evidence = match.evidence;
@@ -510,6 +531,8 @@ class PlaybackSession {
 
     private render(): void {
         const limit = this.duration();
+        const rows = this.rows.filter(row => validInterval(row.start, row.end, limit));
+        const singleAd = this.rules?.singleAd === true;
         this.renderedCoverage = this.scanCoverage;
         const description = this.pending
             ? "正在扫描当前分 P 的弹幕。"
@@ -527,7 +550,9 @@ class PlaybackSession {
             loading: this.pending,
             status: description,
             active: this.approved.length > 0,
-            rows: this.rows.filter(row => validInterval(row.start, row.end, limit)),
+            rows,
+            singleAd,
+            preferred: singleAd ? rows.slice().sort(compareConfidence)[0] : undefined,
             searchStatus: this.searchStatus,
         }, {
             apply: intervals => {
@@ -556,11 +581,16 @@ class PlaybackSession {
         this.syncDecorations();
     }
 
-    private itemsWithNativeRows(): Danmaku[] {
-        const rows = this.video && this.mediaReady && !this.verifying ? readDanmakuRows(this.video.ownerDocument)
+    private currentNativeRows(): Danmaku[] {
+        return this.video && this.mediaReady && !this.verifying ? readDanmakuRows(this.video.ownerDocument)
             .filter(({ row, item }) => this.previousRows.get(row) !== rowKey(item) && item.time >= 0 && item.time <= this.duration())
             .map(({ item }) => item) : [];
-        return rows.length ? mergeDanmaku([...this.searchableItems(), ...rows]) : this.searchableItems();
+    }
+
+    private itemsWithNativeRows(): Danmaku[] {
+        const rows = this.currentNativeRows();
+        if (!rows.length && !this.loadedNativeRows.length) return this.searchableItems();
+        return mergeDanmaku([...this.searchableItems(), ...this.loadedNativeRows, ...rows]);
     }
 
     private search(query: string): { items: Danmaku[]; count: number; matches: number } {
@@ -733,7 +763,7 @@ class PlaybackSession {
                 if (automatic && this.automaticDecision) this.updateAutomaticApproval();
                 this.render();
                 this.schedule(false);
-            }, automatic);
+            }, automatic, automatic ? this.automaticEvidence([range]) : []);
             return;
         }
         if (!video.paused && video.playbackRate > 0) {
@@ -866,7 +896,7 @@ refresh();
 chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local" || !isRulesChange(changes) || !session) return;
     const current = session;
-    void current.settingsChanged(Boolean(changes[autoApproveKey]) || isRecognitionChange(changes)).then(enabled => {
+    void current.settingsChanged(Boolean(changes[autoApproveKey] || changes[singleAdKey]) || isRecognitionChange(changes)).then(enabled => {
         if (enabled && current === session && changes.danmakuEnabled?.newValue === true) {
             createSession(current.route, null, undefined, Boolean(bound && !bound.paused), current.activeTab);
         }

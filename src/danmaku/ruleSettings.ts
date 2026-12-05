@@ -33,6 +33,7 @@ export function mountRuleSettings(root: HTMLElement): () => void {
     switches.append(
         checkbox("启用弹幕空降", "enabled", "扫描本集弹幕并标记建议区间。").field,
         checkbox("自动同意跳过", "auto-approve", "自动采用弹幕建议和本集规则。").field,
+        checkbox("只选一段广告", "single-ad", "每个分 P 只选一段。本集规则优先，其次按弹幕证据选择。").field,
     );
 
     const card = (title: string, description?: string) => {

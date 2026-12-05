@@ -21,6 +21,12 @@ const fixture = `
 </div></div><aside id="danmukuBox" style="flex:0 0 300px"></aside></main>
 <script>
     const video = document.querySelector("video");
+    window.player = {
+        getManifest() {
+            const secondPart = new URLSearchParams(location.search).get("p") === "2";
+            return { bvid: "BV1xx411c7mD", p: secondPart ? 2 : 1, cid: secondPart ? 4321 : 1234 };
+        },
+    };
     // The extension runs in an isolated world. Use native media state shared
     // by both worlds, including real play, pause and seeking events.
     const clip = fetch("${mediaPath}").then(response => {
@@ -108,6 +114,11 @@ test.beforeEach(async () => {
             return;
         }
         const oid = url.searchParams.get("oid");
+        if (url.pathname === "/x/v1/dm/list.so") {
+            requests.push(`${oid}:xml`);
+            await route.fulfill({ contentType: "application/xml", body: "<i/>" });
+            return;
+        }
         const index = url.searchParams.get("segment_index");
         requests.push(`${oid}:${index}`);
         const data: [number, string][] = oid !== "1234" ? []
@@ -200,9 +211,12 @@ test("saves and manages rules locally, with no carryover to a different part", a
     await page.evaluate(() => (window as typeof window & { changePart: () => Promise<void> }).changePart());
     await startPlayback(video);
     await expect.poll(() => requests.includes("4321:3")).toBe(true);
+    await expect(review).toHaveAttribute("data-loading", "false");
     await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(false);
+    // Playback can open the review panel while the next part is loading.
+    if (await review.getAttribute("aria-expanded") === "false") await review.click();
+    await expect(panel.getByText("弹幕测试视频 · 第二集", { exact: true })).toBeVisible();
     await expect(panel.getByText("2:34 → 4:48")).not.toBeVisible();
-    await review.click();
     await panel.getByRole("button", { name: "设置", exact: true }).click();
     const enabled = panel.getByRole("switch", { name: "启用弹幕空降" });
     await enabled.uncheck();
